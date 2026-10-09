@@ -86,39 +86,55 @@ tile_gap = from_mm(5);           // spacing between laid-out tiles (tile = -1)
 - **Only length is constrained.** `max_tile` bounds X; the rack's depth (~91 mm) and
   height are never binding, so there is no Y/Z splitting. `max_tile` stays at 250 mm
   rather than a full 256 mm bed to leave margin for skirt/brim.
-- **Where the seams go.** Every hole in a row sits on one even pitch, so equal socket
-  *counts* are not equal *widths*. Seams are instead chosen to balance width: for a
-  candidate tile count `n`, each of the `n-1` cuts is snapped to the nearest legal gap
-  between two sockets near an evenly spaced target x. The smallest `n` whose widest
-  tile still fits `max_tile` wins. A seam inserts `joint_len` of solid rib into that
-  gap, so the assembled rack is `n_joints × joint_len` longer than the unsplit one.
-  (Do **not** "simplify" this to evenly spaced gap *indices*: at 4 tiles that is
-  measurably lopsided — 108/119 mm vs 81/108 mm — and at 5 it yields duplicate cut
-  indices on row 0, which breaks the geometry.)
+- **Every row shares ONE seam x.** A seam inserts `joint_len` of solid rib into a gap
+  between two sockets, so for the rib to exist — and for no socket to be bisected — the
+  seam must fall in a gap of *every* row. Rows have different pitches, so their gaps do
+  not line up. `cands` is every row's gap centres filtered to those that lie in a gap of
+  all rows (`seam_legal`), and `pick_cut` takes the candidate nearest an evenly spaced
+  target while leaving enough candidates for the remaining cuts. The smallest `n` whose
+  widest tile fits `max_tile` wins.
+  - **Do not let each row pick its own seam.** That was the original bug: rows landed on
+    different gap centres (142.42 mm vs 160.14 mm), so every tile came out as a *step*
+    rather than a rectangle and the joint was two offset planes. All rows now share the
+    seam, so a tile is one clean rectangle.
+  - Trade-off: shared gaps are rare, so this can force a lopsided split (this CSV gives
+    116/172 mm against a 250 mm limit). That is deliberate — the alternative silently
+    produces stepped, non-interchangeable tiles.
+  - The assembled rack is `n_joints × joint_len` longer than the unsplit one.
 - **The joint.** Each seam's rib is a full-height, hole-free block, so a dovetail cutter
   runs all the way through in Z and the tiles **slide together vertically** — you lift
   one tile on top of the other and drop it in. The joint resists lengthwise pull, not
-  lifting. Row 0 and row 1 are independent, so each row's seam falls in its own rib and
-  the seam x differs per row. The tenon is always on the **lower-x** tile
-  (`g == j` adds it, `g == j+1` cuts the groove), so tiles alternate male/female.
-  Verified fit at the default clearance: tenon head ±7.0 mm vs groove ±7.2 mm, and
-  tenon reach 6.5 mm vs groove 6.7 mm — 0.2 mm all round, as intended.
+  lifting. Because the seam x is shared, the dovetail is still built per row (they sit at
+  different depths) but all at that one x, i.e. the joint is a single plane. The tenon is
+  always on the **lower-x** tile (`g == j` adds it, `g == j+1` cuts the groove), so tiles
+  alternate male/female. Verified fit at the default clearance: tenon head ±7.0 mm vs
+  groove ±7.2 mm, and tenon reach 6.5 mm vs groove 6.7 mm — 0.2 mm all round.
 - **`tile` selector.** `0` (default) is the assembled rack — unchanged output, so short
   CSVs are unaffected. `1..n_tiles` is one printable piece. `-1` lays every tile out
   left-to-right with `tile_gap` between them (doesn't fit any bed as a whole; useful for
   a single preview/export of all parts).
 
-**Two OpenSCAD 2021.01 traps in `tile_region()`, both of which produce a broken mesh
-rather than an error you can see in the preview — verify against the exported STL:**
+**Three traps in `tile_region()`/seam picking. All produce a *plausible* render — the
+only way to catch them is to measure the exported STL:**
 
 - `linear_extrude` must wrap a **single** 2D child. Extruding a `for` loop (or a
   `union()` of several 2D shapes) yields `ERROR: The given mesh is not closed!` — it
   renders 16 facets and no solid. Hence: union the rows in 2D, extrude once.
-- The rows meet along `wall_y(x)`, so a *plain* 2D union leaves a coincident shared edge
-  that survives into the mesh as an **edge used 4×** (non-manifold; CGAL reports
-  `Simple: no`, and the render still "succeeds"). Each row is therefore extended `eps`
-  past the shared boundary before the union. The overlap is 0.002 mm — far below print
-  resolution. Check with an edge-use count, not just the absence of `ERROR`.
+- **Clip in x only.** `wall_y(x)` is a *sloped* line, so clipping row 0 to a constant
+  `y = wall_y(xr)` (evaluated at the tile's right edge) truncates row 0 along its whole
+  length and opens a ~2.7 mm gap to row 1. Each tile then renders as **two separate
+  solids** that never join up — and every per-triangle check still passes, because each
+  piece is individually closed and watertight. Let each row's own polygon define its y
+  extent; the two polygons already meet exactly along `wall_y(x)`.
+- A plain 2D union of the two rows can leave a coincident shared edge, which survives
+  into the mesh as an **edge used 4×** (non-manifold; CGAL reports `Simple: no` while the
+  render still "succeeds"). Check with an edge-use count, not just the absence of `ERROR`.
+
+**Verify tiles by measuring them, not by eyeballing the render.** A connected-component
+count on the exported STL is the check that catches the split-in-two bug above: watertight
+and non-overlapping are both satisfied by two disjoint lumps. Also compare the sum of the
+tile volumes against the unsplit rack — they should agree to within the dovetail clearance
+(~0.05% here). CGAL's own `Volumes:` count is a quick proxy: 2 = one solid, 3 = two.
 
 `part="info"` is a fast metadata branch (a 1 mm cube — no chamfer, no CGAL work) that
 echoes `split: N tile(s)`. `tools/build.py` reads that line to decide how many 3MFs to

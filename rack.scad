@@ -154,14 +154,17 @@ function row_width_base(i) = row_count(i) == 0 ? 0
       + (row_holes(i)[0] + row_holes(i)[row_count(i) - 1]) / 2;
 
 // --- split into printable tiles --------------------------------------------
-// Every hole in a row sits on one even pitch, so equal *counts* are not equal
-// *widths* (a 4/3 split of a 7-socket row is badly lopsided). Instead the seams
-// are chosen to balance width: for a candidate tile count n, place the n-1 cuts
-// near evenly spaced target x positions snapped to the nearest legal gap between
-// two sockets, and keep the smallest n whose widest tile still fits `max_tile`.
-// A seam inserts `joint_len` of solid (the dovetail rib) into that gap. Every
-// row gains the same number of ribs, so tile boundaries stay comparable and the
-// row centring is unchanged from the base layout.
+// A seam inserts `joint_len` of solid (the dovetail rib) into a gap between two
+// sockets, and the tiles are then cut at that seam. For the rib to exist, and for
+// no socket to be bisected, the seam must fall in a gap of EVERY row.
+//
+// Rows have different pitches, so their gaps do not line up. Choosing each row's
+// seam independently gives every row a *different* cut x, and each tile comes out
+// as a step rather than a rectangle. Instead the legal seams are the x positions
+// that lie in a gap of all rows at once, and all rows share those seams — so every
+// tile is a clean rectangle and the joint is a single plane. (Trade-off: because
+// shared gaps are rare, this can force a lopsided split. That is deliberate; the
+// alternative silently produces stepped, non-interchangeable tiles.)
 max_row_width_base = max([for (i = [0 : rows - 1]) row_width_base(i)]);
 L_base = max_row_width_base + 2 * end_margin;
 
@@ -174,40 +177,66 @@ function base_gap_x(i, k) =
     (base_hole_x(i, k)     + row_holes(i)[k]     / 2
    + base_hole_x(i, k + 1) - row_holes(i)[k + 1] / 2) / 2;
 
-// nearest gap x to a target, searched over [lo, hi]
-function pick_gap(i, tgt, k, hi, best_k, best_d) =
-    k > hi ? best_k
-    : let (d = abs(base_gap_x(i, k) - tgt))
-      (d < best_d) ? pick_gap(i, tgt, k + 1, hi, k, d)
-                   : pick_gap(i, tgt, k + 1, hi, best_k, best_d);
+// the open span of solid between socket k and socket k+1 in row i
+function gap_lo(i, k) = base_hole_x(i, k)     + row_holes(i)[k]     / 2;
+function gap_hi(i, k) = base_hole_x(i, k + 1) - row_holes(i)[k + 1] / 2;
 
-// the m-th cut (0-based) of an n-tile row, given the previous cut's slot index
-function pick_cut(i, n, m, prev) =
-    let (lo = prev + 1,
-         hi = row_count(i) - n + m,          // leave one gap per remaining cut
-         tgt = base_start_x(i) + (m + 1) * row_width_base(i) / n)
-        pick_gap(i, tgt, lo, hi, lo, abs(base_gap_x(i, lo) - tgt));
+// is x strictly inside some gap of row i?
+function in_gap(i, x, k) =
+    k > row_count(i) - 2      ? false
+  : (x > gap_lo(i, k) && x < gap_hi(i, k)) ? true
+  : in_gap(i, x, k + 1);
 
-function cuts_rec(i, n, m, prev, acc) =
+function seam_legal(x) = [for (i = active_rows) in_gap(i, x, 0)] == [for (i = active_rows) true];
+
+// every gap centre of every row, keeping those that are a gap in all rows
+cands = [for (i = active_rows) for (k = [0 : row_count(i) - 2])
+            if (seam_legal(base_gap_x(i, k))) base_gap_x(i, k)];
+
+// how many legal seams lie strictly right of x
+function count_right(x) = len([for (c = cands) if (c > x) c]);
+
+// Index of the legal seam closest to tgt among those strictly right of prev_x that
+// still leave `need_more` legal seams beyond them; -1 if there is none. Scanning
+// the whole list each time avoids needing a sort (OpenSCAD 2021.01 has no sort(),
+// and concat cannot be used recursively).
+function best_seam(tgt, prev_x, need_more, i, best_i, best_d) =
+    i >= len(cands) ? best_i
+  : (cands[i] <= prev_x || count_right(cands[i]) < need_more
+      ? best_seam(tgt, prev_x, need_more, i + 1, best_i, best_d)
+      : let (d = abs(cands[i] - tgt))
+        (d < best_d) ? best_seam(tgt, prev_x, need_more, i + 1, i, d)
+                     : best_seam(tgt, prev_x, need_more, i + 1, best_i, best_d));
+
+// the m-th shared seam (0-based) of an n-tile split: the legal seam nearest the
+// evenly spaced target, still leaving one seam per remaining cut.
+function pick_cut(n, m, prev_x) =
+    best_seam(L_base * (m + 1) / n, prev_x, n - 2 - m, 0, -1, 1e9);
+
+function cuts_rec(n, m, prev_x, acc) =
     m > n - 2 ? acc
-    : let (c = pick_cut(i, n, m, prev)) cuts_rec(i, n, m + 1, c, concat(acc, [c]));
-function cuts_n(i, n) = cuts_rec(i, n, 0, -1, []);
+    : let (k = pick_cut(n, m, prev_x))
+        (k < 0) ? acc
+                : cuts_rec(n, m + 1, cands[k], concat(acc, [cands[k]]));
+function cuts_n(n) = cuts_rec(n, 0, -1e9, []);
 
-// x of tile boundary g (0..n) for row i in an n-tile split. The block spans the
-// full [0, L] for both rows (row holes are centred inside it), so the outer
-// boundaries are the block ends, not the hole start.
-function bound_n(i, n, g) =
+// x of tile boundary g (0..n), shared by every row. The block spans the full
+// [0, L] (row holes are centred inside it), so the outer boundaries are the block
+// ends, not the hole start.
+function bound_n(n, g) =
     (g <= 0) ? 0
   : (g >= n) ? L_base + (n - 1) * joint_len
-  : let (c = cuts_n(i, n)[g - 1])
-    base_gap_x(i, c) + (g - 1) * joint_len + joint_len / 2;
+  : cuts_n(n)[g - 1] + (g - 1) * joint_len + joint_len / 2;
 
-function tile_width_n(n, g) =
-    max([for (i = active_rows) bound_n(i, n, g) - bound_n(i, n, g - 1)]);
+function tile_width_n(n, g) = bound_n(n, g) - bound_n(n, g - 1);
+
+// A split needs n-1 shared seams, and each row needs at least n sockets to have
+// that many gaps.
+max_splits = min(min_row_count, len(cands) + 1);
 function tiles_ok(n) = max([for (g = [1 : n]) tile_width_n(n, g)]) <= max_tile;
 function choose_tiles(n) =
     (max_tile <= 0) ? 1
-    : (n >= min_row_count) ? n
+    : (n >= max_splits) ? n
     : tiles_ok(n) ? n : choose_tiles(n + 1);
 
 n_tiles  = max(1, choose_tiles(1));
@@ -217,11 +246,14 @@ assert(tile == 0 || tile == -1 || (tile >= 1 && tile <= n_tiles),
        str("tile must be 0, -1, or 1..", n_tiles));
 if (max_tile > 0 && max([for (g = [1 : n_tiles]) tile_width_n(n_tiles, g)]) > max_tile)
     echo(str("WARNING: widest tile still exceeds max_tile=", max_tile,
-             " (a row has only ", min_row_count, " socket(s) to split)"));
+             " (only ", len(cands), " gap(s) are shared by every row; the",
+             " shortest row has ", min_row_count, " socket(s))"));
 
-function cuts(i) = cuts_n(i, n_tiles);
-function bound(i, g) = bound_n(i, n_tiles, g);
-function joints_before(i, k) = len([for (c = cuts(i)) if (c < k) c]);
+function bound(g) = bound_n(n_tiles, g);
+// how many shared seams fall left of socket k in row i, i.e. how many ribs the
+// sockets from k onward are shifted right by
+function joints_before(i, k) =
+    len([for (j = [1 : n_joints]) if (seam_x(j) < base_hole_x(i, k)) j]);
 
 function row_width(i) = row_count(i) == 0 ? 0 : row_width_base(i) + n_joints * joint_len;
 max_row_width = max([for (i = [0 : rows - 1]) row_width(i)]);
@@ -230,11 +262,9 @@ L = max_row_width + 2 * end_margin;
 function row_start_x(i) = (L - row_width(i)) / 2;
 function hole_x(i, k) = base_hole_x(i, k) + joints_before(i, k) * joint_len;
 
-// seam j is the boundary between tile j and tile j+1; it sits in the rib that
-// was inserted between the two sockets straddling it (slots k_left, k_right)
-function k_left(i, j)  = cuts(i)[j - 1];
-function k_right(i, j) = k_left(i, j) + 1;
-function seam_x(i, j)  = bound(i, j);
+// seam j is the boundary between tile j and tile j+1; it sits in the rib that was
+// inserted at that shared seam, so it is the same x for every row.
+function seam_x(j) = bound(j);
 
 // --- slanted inter-row wall -------------------------------------------------
 // Line through row 1's (front row's) two end-hole back edges.
@@ -444,16 +474,17 @@ module chamfered_block() {
 // Each seam inserts `joint_len` of solid between two adjacent sockets (see the
 // layout section). That rib is a full-height, hole-free block, so a dovetail
 // cutter can run all the way through in Z: tiles slide together vertically and
-// the joint resists lengthwise pull. Row 0 and row 1 are independent, so a seam
-// is where each row's own rib happens to fall (the seam x differs per row).
+// the joint resists lengthwise pull. Because every row shares the same seam x,
+// the joint is a single plane across the whole rack; the dovetail is still built
+// per row (they sit at different depths) but all at that one x.
 
 dt_depth   = max(from_mm(2), joint_len / 2 - from_mm(1));  // tenon reach into the neighbour
 dt_overlap = from_mm(0.6);                         // neck sunk into the tile so the union fuses
 
 function row_y_lo(i, x) = (i == 0) ? 0 : wall_y(x);
 function row_y_hi(i, x) = (i == 0) ? wall_y(x) : D;
-function seam_cy(i, j)     = let (x = seam_x(i, j)) (row_y_lo(i, x) + row_y_hi(i, x)) / 2;
-function seam_half_w(i, j) = let (x = seam_x(i, j))
+function seam_cy(i, j)     = let (x = seam_x(j)) (row_y_lo(i, x) + row_y_hi(i, x)) / 2;
+function seam_half_w(i, j) = let (x = seam_x(j))
     min((row_y_hi(i, x) - row_y_lo(i, x)) / 2 - from_mm(1.5), from_mm(7));
 function seam_half_n(i, j) = max(from_mm(1), seam_half_w(i, j) - dt_depth * tan(dovetail_angle));
 
@@ -464,7 +495,7 @@ function seam_half_n(i, j) = max(from_mm(1), seam_half_w(i, j) - dt_depth * tan(
 // `z_extra` lets the (subtracted) groove overshoot the tier top while the
 // (added) tenon stays flush.
 module dovetail_prism(i, j, grow, z_extra) {
-    xc = seam_x(i, j);
+    xc = seam_x(j);
     yc = seam_cy(i, j);
     hw = seam_half_w(i, j) + grow;
     hn = seam_half_n(i, j) + grow;
@@ -475,42 +506,43 @@ module dovetail_prism(i, j, grow, z_extra) {
                  [xc, yc + hn], [xc - dt_overlap, yc + hn]]);
 }
 
-function bound_l(i, g) = bound(i, g - 1);
-function bound_r(i, g) = bound(i, g);
-function tile_width(g)  = max([for (i = active_rows) bound_r(i, g) - bound_l(i, g)]);
-function tile_min_x(g)  = min([for (i = active_rows) bound_l(i, g)]);
+function bound_l(g) = bound(g - 1);
+function bound_r(g) = bound(g);
+function tile_width(g)  = bound_r(g) - bound_l(g);
+function tile_min_x(g)  = bound_l(g);
 function tile_offset(g) = (g <= 1) ? 0 : tile_offset(g - 1) + tile_width(g - 1) + tile_gap;
 
 module row_plan(i) { if (i == 0) row0_pts_mod(); else row1_pts_mod(); }
 
-// Everything of the plan that belongs to tile g (each row clipped to its own
-// seam-to-seam span, so the two rows can be cut at different x). The outer ends
-// are left open (the block already ends there).
+// The solid plan for tile g: both rows clipped to the *same* seam-to-seam span, so
+// a tile is a clean rectangle rather than a step. The outer ends are left open (the
+// block already ends there).
 //
-// Two OpenSCAD 2021.01 constraints shape this, both learned the hard way:
-//   * `linear_extrude` must wrap a *single* 2D child. Extruding a `for` loop or a
-//     `union()` of several 2D shapes yields `ERROR: The given mesh is not closed!`
-//     (it renders 16 facets and no solid), so the rows are unioned in 2D first and
-//     extruded once.
-//   * The rows meet along `wall_y(x)`, so a plain 2D union leaves a coincident
-//     shared edge that survives into the mesh as an edge used 4x (non-manifold,
-//     and CGAL reports `Simple: no`). Each row is therefore extended `eps` *past*
-//     the shared boundary before the union, so the union has no coincident edge.
-//     The overlap is 0.002 mm — far below print resolution.
+// Clip in **x only**, and let each row's own polygon define its y extent. Clipping
+// row 0 to a constant `y = wall_y(x)` is wrong: `wall_y` is a *sloped* line, so a
+// constant taken at the tile's right edge truncates row 0 along its whole length
+// and opens a gap to row 1 — which silently splits each tile into two solids (the
+// per-triangle checks still pass, because each piece is individually closed). The
+// row polygons already meet exactly along `wall_y(x)` and span the full depth
+// together, so intersecting with an x-only band leaves a plain rectangle with the
+// sloped seam edge intact.
+//
+// OpenSCAD 2021.01 note: `linear_extrude` must wrap a *single* 2D child. Extruding
+// a `for` loop or a `union()` of several 2D shapes yields
+// `ERROR: The given mesh is not closed!` (16 facets, no solid), so the rows are
+// unioned in 2D first and extruded once.
 module tile_region(g) {
     eps = from_mm(0.001);
+    xl = (g <= 1) ? -BIG : bound_l(g);
+    xr = (g >= n_tiles) ? BIG : bound_r(g);
     linear_extrude(height = top_max + 1)
         union() {
-            for (i = active_rows) {
-                xl = (g <= 1) ? -BIG : bound_l(i, g);
-                xr = (g >= n_tiles) ? BIG : bound_r(i, g);
-                yl = (i == 0) ? -BIG : wall_y(xl) - eps;
-                yr = (i == 0) ? wall_y(xr) + eps : D + BIG;
+            for (i = active_rows)
                 intersection() {
                     row_plan(i);
-                    translate([xl - eps, yl]) square([xr - xl + 2 * eps, yr - yl]);
+                    translate([xl - eps, -BIG])
+                        square([xr - xl + 2 * eps, D + 2 * BIG]);
                 }
-            }
         }
 }
 
