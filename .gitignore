@@ -1,0 +1,9 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Generated outputs & intermediates (never commit; produce with tools/build.py)
+cylinders.scad
+*.3mf
+*.stl
+*.tmp.scad
