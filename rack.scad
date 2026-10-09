@@ -43,7 +43,7 @@ row_step = from_mm(10);          // height added to each subsequent row
 
 /* [Spacing] */
 gap = from_mm(3);                // gap between adjacent holes in a row
-clearance = from_mm(0.4);        // added to every hole diameter (0 = exact fit)
+clearance = from_mm(1.0);        // added to every hole diameter (0 = exact fit)
 end_margin = gap;                // solid material left/right of the longest row
 floor_thickness = from_mm(4);    // constant material below every hole
 back_margin = from_mm(3);        // material behind row-1 holes / ahead of row-2 rear

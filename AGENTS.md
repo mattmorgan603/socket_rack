@@ -83,7 +83,14 @@ tile = 0;                        // 0 = assembled; 1..n_tiles = one tile; -1 = a
 tile_gap = from_mm(5);           // spacing between laid-out tiles (tile = -1)
 ```
 
-- **Only length is constrained.** `max_tile` bounds X; the rack's depth (~91 mm) and
+- **`clearance` is per-hole, on diameter** (default 1.0 mm, i.e. 0.5 mm radial slop on
+  every socket, so a slightly undersize or out-of-round socket still drops in). It is
+  independent of `gap`, which is the *edge-to-edge* material between adjacent holes
+  (default 3 mm, though the realised minimum is larger because pitch is set by the
+  row's largest hole). Raising `clearance` is cheap: 0.4 → 1.2 mm lengthens the rack by
+  only 6.4 mm and can even create more shared seams. Check the fit in the slicer, not
+  from the STL — the mesh only records nominal + clearance.
+- **Only length is constrained.** `max_tile` bounds X; the rack's depth (~92 mm) and
   height are never binding, so there is no Y/Z splitting. `max_tile` stays at 250 mm
   rather than a full 256 mm bed to leave margin for skirt/brim.
 - **Every row shares ONE seam x.** A seam inserts `joint_len` of solid rib into a gap
