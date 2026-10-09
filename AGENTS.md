@@ -7,9 +7,8 @@ Craftsman SAE impact socket rack. Data pipeline:
 `craftsman_sae_impact.csv` → `tools/csv_to_scad.py` → `cylinders.scad`
 (generated) → `rack.scad`
 
-All commands below run from this directory. The shared OpenSCAD tooling (the MCP
-server, CLI flags, machine gotchas, units advice) is documented in the parent
-`../AGENTS.md`.
+All commands below run from this directory. Requires OpenSCAD (`openscad` on
+`PATH`) and Python 3 (standard library only).
 
 ## Rack model
 
@@ -186,14 +185,3 @@ DISPLAY=:10.0 openscad -o craftsman_sae_impact.png \
 Fast (~1 s). Run `python3 tools/build.py --reuse` first so the `<stem>_base.stl` /
 `<stem>_labels.stl` files exist (`--reuse` keeps them). The labels are small at
 full-rack framing, so crop the label band for a legible detail image.
-
-## Rendering this model (MCP)
-
-- Run from this directory (or make the MCP resolve it): `opencode.json` at the workspace
-  root puts `/home/matt/OPENSCAD/socket_rack` on `OPENSCADPATH`, so both
-  `include <rack.scad>` (the `scad_source`) and `include <cylinders.scad>` resolve even
-  though the MCP writes `input.scad` into `<workspace>/artifacts/<uuid>/`.
-- Preferred loop: regenerate data → `validate_scad` → `render_preview` → hand the PNG
-  path to the user (no image input here) → refine → `export_model`.
-- `validate_scad` is fast; a full `export_model` (CGAL) takes ~4 min — warn the user
-  before kicking one off.
