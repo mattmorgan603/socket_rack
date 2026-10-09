@@ -68,6 +68,62 @@ python3 tools/csv_to_scad.py --units inch -o cylinders.scad craftsman_sae_impact
 `gap`, `clearance` (added to hole Ø, 0 = exact), `floor_thickness`, `back_margin`,
 `ramp_depth`, `ramp_rise`, `label_size`, `engrave_depth`, `chamfer`, `part`, `$fn`.
 
+## Splitting into printable tiles (dry-fit dovetails)
+
+A rack too long for the bed is cut into `n_tiles` pieces that dry-fit together. The
+layout, the joint, and the selector all live in `rack.scad`:
+
+```scad
+/* [Split into printable tiles] */
+max_tile = from_mm(250);         // max tile length (0 = never split)
+joint_len = from_mm(15);         // solid rib added between sockets at each seam
+joint_clearance = from_mm(0.2);  // dovetail fit clearance (dry fit)
+dovetail_angle = 30;             // dovetail flank angle (deg) from the split axis
+tile = 0;                        // 0 = assembled; 1..n_tiles = one tile; -1 = all tiles
+tile_gap = from_mm(5);           // spacing between laid-out tiles (tile = -1)
+```
+
+- **Only length is constrained.** `max_tile` bounds X; the rack's depth (~91 mm) and
+  height are never binding, so there is no Y/Z splitting. `max_tile` stays at 250 mm
+  rather than a full 256 mm bed to leave margin for skirt/brim.
+- **Where the seams go.** Every hole in a row sits on one even pitch, so equal socket
+  *counts* are not equal *widths*. Seams are instead chosen to balance width: for a
+  candidate tile count `n`, each of the `n-1` cuts is snapped to the nearest legal gap
+  between two sockets near an evenly spaced target x. The smallest `n` whose widest
+  tile still fits `max_tile` wins. A seam inserts `joint_len` of solid rib into that
+  gap, so the assembled rack is `n_joints × joint_len` longer than the unsplit one.
+  (Do **not** "simplify" this to evenly spaced gap *indices*: at 4 tiles that is
+  measurably lopsided — 108/119 mm vs 81/108 mm — and at 5 it yields duplicate cut
+  indices on row 0, which breaks the geometry.)
+- **The joint.** Each seam's rib is a full-height, hole-free block, so a dovetail cutter
+  runs all the way through in Z and the tiles **slide together vertically** — you lift
+  one tile on top of the other and drop it in. The joint resists lengthwise pull, not
+  lifting. Row 0 and row 1 are independent, so each row's seam falls in its own rib and
+  the seam x differs per row. The tenon is always on the **lower-x** tile
+  (`g == j` adds it, `g == j+1` cuts the groove), so tiles alternate male/female.
+  Verified fit at the default clearance: tenon head ±7.0 mm vs groove ±7.2 mm, and
+  tenon reach 6.5 mm vs groove 6.7 mm — 0.2 mm all round, as intended.
+- **`tile` selector.** `0` (default) is the assembled rack — unchanged output, so short
+  CSVs are unaffected. `1..n_tiles` is one printable piece. `-1` lays every tile out
+  left-to-right with `tile_gap` between them (doesn't fit any bed as a whole; useful for
+  a single preview/export of all parts).
+
+**Two OpenSCAD 2021.01 traps in `tile_region()`, both of which produce a broken mesh
+rather than an error you can see in the preview — verify against the exported STL:**
+
+- `linear_extrude` must wrap a **single** 2D child. Extruding a `for` loop (or a
+  `union()` of several 2D shapes) yields `ERROR: The given mesh is not closed!` — it
+  renders 16 facets and no solid. Hence: union the rows in 2D, extrude once.
+- The rows meet along `wall_y(x)`, so a *plain* 2D union leaves a coincident shared edge
+  that survives into the mesh as an **edge used 4×** (non-manifold; CGAL reports
+  `Simple: no`, and the render still "succeeds"). Each row is therefore extended `eps`
+  past the shared boundary before the union. The overlap is 0.002 mm — far below print
+  resolution. Check with an edge-use count, not just the absence of `ERROR`.
+
+`part="info"` is a fast metadata branch (a 1 mm cube — no chamfer, no CGAL work) that
+echoes `split: N tile(s)`. `tools/build.py` reads that line to decide how many 3MFs to
+write; see below.
+
 ## Command-line build (one command)
 
 `tools/build.py` is the entry point: it regenerates `cylinders.scad` from the CSV,
@@ -85,6 +141,12 @@ python3 tools/build.py --units mm -q        # mm data, quiet, just the result
   (the base render's two Minkowski sums dominate); with `--reuse` an unchanged
   base STL is kept and the rebuild is ~30 s. `--reuse` implies `--keep`, so the
   intermediate `<stem>_base.stl` / `_labels.stl` stay beside the CSV.
+- **When the rack is longer than the bed it is split, and one 3MF is written per tile**:
+  `<stem>_tile1of2.3mf`, `<stem>_tile2of2.3mf`, … The tile count comes from the model
+  itself (the `part="info"` branch, see the tiling section), so the tool never has to
+  guess. Each tile repeats the base render's Minkowski sums, so a 2-tile build is
+  roughly 2× a single one. Pass `--define max_tile=0` to force one piece, or
+  `--define max_tile=NN` to change the limit (in model units, i.e. inches).
 - `--units` (default `inch`) is forced on **both** the generator and `rack.scad`
   (`-D units=...`), so the data file and the model can never disagree.
 - `cylinders.scad` (the fixed-name file `rack.scad` includes) is only rewritten
@@ -103,7 +165,7 @@ Single-colour output is unchanged. The model exposes an export selector:
 
 ```scad
 /* [Export] */
-part = "all";   // "all" | "base" | "labels" | "colored"
+part = "all";   // "all" | "base" | "labels" | "colored" | "info"
 ```
 
 - `part="all"` (default) — base with empty engraved recesses; identical geometry to the
@@ -111,6 +173,8 @@ part = "all";   // "all" | "base" | "labels" | "colored"
 - `part="base"` — the same base alone (identical mesh to `part="all"`).
 - `part="labels"` — the positive text inlay only, skipping `chamfered_block()` so it
   renders fast.
+- `part="info"` — a 1 mm cube plus the layout `echo()`s; used by `tools/build.py` to
+  read the tile count cheaply. Not a printable part.
 - `part="colored"` — base + inlay together wrapped in `color()` for a **PNG preview
   only** (`base_color`/`label_color` params). `color()` is respected by OpenSCAD's
   preview (OpenCSG) but **ignored by `--render`** (CGAL), which renders everything the

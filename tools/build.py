@@ -32,11 +32,27 @@ Notes:
       the mtimes that `--reuse` compares are not bumped needlessly.
     * The 3MF lands next to the CSV as <csv stem>.3mf.
 
+Notes:
+    * `cylinders.scad` is always written in the project dir (rack.scad includes
+      it by that fixed name). It is only rewritten when its contents change, so
+      the mtimes that `--reuse` compares are not bumped needlessly.
+    * The 3MF lands next to the CSV as <csv stem>.3mf. When the rack is longer
+      than the printer bed (rack.scad `max_tile`, default 250 mm) it is split
+      into dovetail-joined tiles and one 3MF is written per tile instead:
+      <stem>_tile1of2.3mf, <stem>_tile2of2.3mf, ... Pass `--define max_tile=0`
+    to force a single piece, or `--define max_tile=NN` to change the limit.
+    The tile count is read from the model; each tile base render runs the
+    chamfer, so a split build takes roughly one base render per tile.
+
 Python 3 standard library only.
 """
 import argparse
+import os
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -90,6 +106,40 @@ def generate_data(csv, units, output, quiet=False):
     return True
 
 
+def query_tiles(openscad, rack, units, defines, quiet=False):
+    """Ask rack.scad how many printable tiles it needs (0 => single piece).
+
+    Runs the cheap `part="info"` branch (a 1 mm cube, no chamfer/CGAL work) and
+    reads the `split: N tile(s)` echo. Any failure falls back to 1.
+    """
+    model_dir = rack.parent
+    env = dict(os.environ)
+    env["OPENSCADPATH"] = str(model_dir) + (
+        os.pathsep + env["OPENSCADPATH"] if env.get("OPENSCADPATH") else "")
+    with tempfile.NamedTemporaryFile(suffix=".stl", delete=False) as tf:
+        tmp = tf.name
+    try:
+        cmd = [str(openscad), "-o", tmp, "-D", 'part="info"',
+               "-D", f'units="{units}"']
+        for d in defines:
+            cmd += ["-D", d]
+        cmd.append(str(rack))
+        proc = subprocess.run(cmd, cwd=str(model_dir), env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True)
+        m = re.search(r"split:\s*(\d+)\s*tile", proc.stdout)
+        if m:
+            return int(m.group(1))
+        if not quiet:
+            print("warning: could not read tile count; assuming 1", file=sys.stderr)
+        return 1
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def validate(path, quiet=False):
     """Validate with the slicers' reader if lib3mf is available (best effort)."""
     proc = subprocess.run([sys.executable, TOOLS_DIR / "validate_3mf.py",
@@ -141,30 +191,61 @@ def main(argv=None):
     # 1. data: CSV -> cylinders.scad (unchanged content keeps its mtime)
     generate_data(csv, args.units, cylinders, quiet=args.quiet)
 
-    # 2. colour 3MF: base + label inlay -> <stem>.3mf
-    cmd = [sys.executable, TOOLS_DIR / "make_colored_3mf.py",
-           "--input", rack, "--output", out,
-           "--define", f'units="{args.units}"']
-    for opt in ("base_color", "label_color", "openscad"):
-        val = getattr(args, opt)
-        if val is not None:
-            cmd += ["--" + opt.replace("_", "-"), val]
-    if args.reuse:
-        cmd.append("--reuse")
-    if args.keep or args.reuse:
-        # --reuse can only skip the base render if the base STL was kept, so
-        # pair them (announced below).
-        cmd.append("--keep")
-    for d in args.define:
-        cmd += ["--define", d]
-    run(cmd, quiet=args.quiet)
+    # 2. how many printable tiles does this rack need?
+    openscad = args.openscad or shutil.which("openscad")
+    if not openscad:
+        sys.exit("error: openscad not found on PATH; pass --openscad")
+    n_tiles = query_tiles(openscad, rack, args.units, args.define, quiet=args.quiet)
 
-    # 3. best-effort validation against the slicers' reader
-    ok = validate(out, quiet=args.quiet)
+    def make_cmd(out_path, tile):
+        c = [sys.executable, TOOLS_DIR / "make_colored_3mf.py",
+             "--input", rack, "--output", out_path,
+             "--define", f'units="{args.units}"']
+        for opt in ("base_color", "label_color", "openscad"):
+            val = getattr(args, opt)
+            if val is not None:
+                c += ["--" + opt.replace("_", "-"), val]
+        if args.reuse:
+            c.append("--reuse")
+        if args.keep or args.reuse:
+            # --reuse can only skip the base render if the base STL was kept, so
+            # pair them (announced below).
+            c.append("--keep")
+        for d in args.define:
+            c += ["--define", d]
+        if tile is not None:
+            c += ["--define", f"tile={tile}"]
+        return c
+
+    # 3. colour 3MF(s): base + label inlay -> <stem>.3mf (one file per tile)
+    outputs = []
+    if n_tiles <= 1:
+        outputs.append(out)
+        run(make_cmd(out, None), quiet=args.quiet)
+    else:
+        if not args.quiet:
+            print(f"rack needs {n_tiles} tiles; writing one 3MF per tile "
+                  f"(each base render repeats the chamfer's Minkowski sums, so "
+                  f"this is roughly {n_tiles}x a single build)")
+        for g in range(1, n_tiles + 1):
+            out_g = out.with_name(f"{out.stem}_tile{g}of{n_tiles}.3mf")
+            outputs.append(out_g)
+            run(make_cmd(out_g, g), quiet=args.quiet)
+
+    # 4. best-effort validation against the slicers' reader
+    ok = True
+    for path in outputs:
+        if not validate(path, quiet=args.quiet):
+            print(f"error: {path} failed lib3mf validation", file=sys.stderr)
+            ok = False
     if not ok:
-        sys.exit(f"error: {out} failed lib3mf validation")
+        sys.exit(1)
 
-    print(f"built {out.name}" + ("" if ok else " (unvalidated)"))
+    if n_tiles <= 1:
+        print(f"built {out.name}")
+    else:
+        print(f"built {n_tiles} tiles: "
+              + ", ".join(p.name for p in outputs))
     return 0
 
 
