@@ -279,7 +279,10 @@ def check_fit(cyls, args, gap, clearance, label_size, front_margin, chamfer):
         # Serpentine placement, mirroring rack.scad: even rows (front row = 0)
         # fill right-to-left, odd rows left-to-right. idxs = global indices in
         # left-to-right position order.
-        if not explicit_layout(cyls) and row_i % 2 == 0:
+        # Serpentine in both modes, mirroring rack.scad: front rows fill
+        # right-to-left, back rows left-to-right. Skipping it for an explicit
+        # layout made these warnings describe the opposite order to the model.
+        if row_i % 2 == 0:
             idxs = list(reversed(idxs))
         lr_ds = [hole_ds[j] for j in idxs]
         row_w = row_width(lr_ds, gap)

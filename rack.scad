@@ -180,10 +180,13 @@ function row_count_auto(i) = explicit_layout ? 0
 // Applied in both modes, so `order` in the CSV means data order and the
 // serpentine convention still governs which end each row starts from.
 // k is the left-to-right slot; maps to a global data index.
+//
+// The serpentine test must NOT be skipped for an explicit layout: front rows
+// read right-to-left, back rows left-to-right. Reversing every row put the back
+// row's order=1 at the right-hand end, the opposite of the convention.
 function row_index(i, k) =
-    explicit_layout ? row_data(i)[len(row_data(i)) - 1 - k]
-                     : (i % 2 == 0) ? row_data(i)[len(row_data(i)) - 1 - k]
-                                    : row_data(i)[k];
+    (i % 2 == 0) ? row_data(i)[len(row_data(i)) - 1 - k]
+                 : row_data(i)[k];
 
 function row_count(i) = explicit_layout ? len(rack_rows[i]) : row_count_auto(i);
 // Guarded: an empty row would otherwise build the reversed range [0:-1], which
