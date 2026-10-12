@@ -12,7 +12,7 @@ CSV format (blank lines and #-comment lines are ignored):
     1.255,7/8
 
 - diameter: float, in the unit given by --units (mm by default)
-- label:    free text, may be empty; engraved into the row's front strip
+- label:    free text, may be empty; raised from the row's front strip
 
 Optional columns give an explicit layout, for when diameter order is not the
 order you want (e.g. a 9/16 socket can be wider than a 1/2 one):
@@ -240,8 +240,7 @@ def check_fit(cyls, args, gap, clearance, label_size, front_margin, chamfer):
     if args.rows < 1 or args.rows > 2:
         fail("--rows must be 1 or 2")
 
-    ramp_slant = front_margin  # the strip is flat; this is just the strip depth
-    if label_size > ramp_slant:
+    if label_size > front_margin:
         warnings.append(
             f"label_size {label_size:g} exceeds the front strip depth "
             f"{front_margin:g}; labels will overhang the strip")
@@ -302,7 +301,7 @@ def check_fit(cyls, args, gap, clearance, label_size, front_margin, chamfer):
             if w > row_w:
                 warnings.append(
                     f"label {label!r} is wider (est. {w:g}) than row "
-                    f"{row_i + 1} ({row_w:g}); it may spill onto the ramp walls")
+                    f"{row_i + 1} ({row_w:g}); it may spill past the rack ends")
             if centers[k] - w / 2 < -1e-9 or centers[k] + w / 2 > overall + 1e-9:
                 warnings.append(
                     f"label {label!r} may extend past the rack ends "

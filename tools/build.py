@@ -217,7 +217,7 @@ def main(argv=None):
             c += ["--define", f"tile={tile}"]
         return c
 
-    # 3. colour 3MF(s): base + label inlay -> <stem>.3mf (one file per tile)
+    # 3. colour 3MF(s): base + labels -> <stem>.3mf (one file per tile)
     outputs = []
     if n_tiles <= 1:
         outputs.append(out)

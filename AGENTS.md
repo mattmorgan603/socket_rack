@@ -34,30 +34,40 @@ python3 tools/csv_to_scad.py --units inch -o cylinders.scad craftsman_sae_impact
 - **At most 2 rows.** The ascending-sorted data is split **contiguously** at the point
   that minimises `max(row1_width, row2_width)` (which minimises overall length); counts
   are free, and both rows must be non-empty.
-- **Row 1 (front) is front-aligned**: every hole's front edge sits at `ramp_depth` from
-  the row's front edge (holes start at the ramp crest). **Row 2 (back) is rear-aligned**:
+- **Row 1 (front) is front-aligned**: every hole's front edge sits at `front_margin` from
+  the row's front edge. **Row 2 (back) is rear-aligned**:
   every hole's rear edge sits at `back_margin` from the row's rear edge `D`.
 - **Even per-row pitch** = `row_max_hole + gap`; row width =
   `(count-1)×pitch + half of each end hole`. `L = max(row widths) + 2×end_margin`; each
   row centred in `L`. Side walls and row 2's rear face are straight; base is flat.
 - **Slanted inter-row riser**: the line through row 1's two end-hole back edges (slope
   `wall_b`), shifted back so every row-1 hole clears it by `back_margin`. Row 2's front
-  edge is this line, and row 2's front ramp follows it (a skewed plane). `D` is set so
-  row 2's front-most hole starts at the ramp crest. Verify all of this against the
+  edge is this line, and row 2's front strip follows it. `D` is set so
+  row 2's front-most hole starts a full `front_margin` behind it. Verify against the
   exported STL — echo probes can pass while the render is wrong.
-- **Serpentine placement kept**: row 1 fills right→left, row 2 left→right, so both ramps
-  taper the same way and each row's smallest hole is on its leading side. Positions, hole
+- **Serpentine placement kept**: row 1 fills right→left, row 2 left→right, so each row's
+  smallest hole is on its leading side. Positions, hole
   diameters and labels all index through `row_index(i, k)` — change row ordering ONLY by
   editing that one function.
 - Holes are blind pockets bottoming on **one common plane** (`z = floor_thickness`), so
   seat material is identical everywhere.
-- **Ramps + labels**: a `ramp_depth × ramp_rise` ramp (≈21°, default 8×3 mm) runs along
-  each row's front edge. Labels are **engraved** (recessed by `engrave_depth`) into the
-  ramp — single colour, no raised text. Row 2's ramp is the skewed plane on the wall.
-  For two colours the recess is filled by a **flush inlay** (`part="labels"`); see the
-  export section below.
+- **Flat front strip + raised labels**: a level strip `front_margin` deep runs along each
+  row's front edge, in front of the holes. Labels are **raised** `label_rise` (0.5 mm)
+  proud of that strip, extruded along +Z from `-label_sink`; the small sink keeps each
+  glyph bonded to the base rather than sharing a coplanar face. There is **no ramp** —
+  rows are flat-topped prisms, so the front edge is a plain box edge and the existing
+  chamfer bevels it like any other. Row 2's strip is slanted in plan (it follows
+  `wall_y`) but flat in Z, so its labels need no rotation.
+  - **`front_margin = label_size + 2 * chamfer`, not a hand-picked number.** Size a
+    `text()` glyph by its **em box**, which is ≈ `label_size` — *not* the cap height. A
+    strip sized on cap height leaves every label overhanging the front chamfer.
+  - `front_margin` is defined **after** `chamfer` because OpenSCAD ignores forward
+    references: a variable used before its assignment evaluates to `undef`.
+- **Explicit layout (optional)**: give the CSV `row` and `order` columns to choose which
+  row each socket goes in and its order within it — needed when diameter order is not the
+  order you want (a 9/16 socket can be wider than a 1/2). See the layout section below.
 - **Chamfer**: `chamfer` (default 0.8 mm, 0 = off) puts a 45° bevel on every convex edge
-  — tier tops, risers, outer verticals, **and the ramp edges** — while the **base
+  — tier tops, risers, outer verticals, and the front-strip edges — while the **base
   perimeter and the hole openings stay sharp**. Implemented in `chamfered_block()` as a
   morphological opening (two `minkowski` sums with an octahedron kernel) of the block
   first extended straight down, so the base is never an edge; holes/labels are cut
@@ -66,7 +76,41 @@ python3 tools/csv_to_scad.py --units inch -o cylinders.scad craftsman_sae_impact
 
 **Key parameters** (all in `units`): `rows` (1 or 2), `first_row_height`, `row_step`,
 `gap`, `clearance` (added to hole Ø, 0 = exact), `floor_thickness`, `back_margin`,
-`ramp_depth`, `ramp_rise`, `label_size`, `engrave_depth`, `chamfer`, `part`, `$fn`.
+`front_margin`, `label_size`, `label_rise`, `label_sink`, `chamfer`, `part`, `$fn`.
+
+## Choosing the socket layout (automatic or explicit)
+
+The generator sorts by diameter and the model picks a contiguous split by default. When
+that is not the layout you want, add `row` and `order` to the CSV:
+
+```csv
+diameter,label,row,order
+0.965,9/16,1,1
+0.885,3/8,1,2
+0.885,7/16,1,3
+```
+
+- `row` (1 or 2) switches the model to **explicit** layout: the generator emits
+  `data_layout = "explicit"` and `rack_rows = [[0,1,2],[3,4,5]]` (indices into
+  `rack_data`). **Without `row` the output is byte-identical to the automatic layout**,
+  so existing CSVs are unaffected.
+- `order` sets position within the row; rows keep CSV order if it is omitted.
+  **Serpentine still applies on top** — even rows (front = 0) fill right-to-left — so
+  `order` is *data* order, and the front row reads right-to-left physically.
+- **Rules, all enforced with a clear error:** `row` must be 1 or 2, given for every
+  socket or none, and both rows must be non-empty. `order` is all-or-nothing per row and
+  unique within it — a partial order has no single sensible meaning, so it is rejected
+  rather than guessed at.
+- `rack.scad` replaces the old contiguous-range model (`row_lo`/`row_hi`/`split`) with
+  explicit index lists in `row_data()`. `split` reports `-1` in explicit mode; the
+  automatic split is retained but dormant. The `sorted_asc` assert applies **only** to
+  automatic layouts.
+- **Watch `wall_b`.** The riser slope comes from row 1's two **end** holes, so an
+  explicit layout can make it much steeper than the ~0.04 automatic layout gives,
+  visibly skewing the back row. The model warns above 0.15 and names the two sockets
+  responsible. Put a small socket at each end of row 1 to flatten it.
+- `check_fit()` in the generator mirrors the explicit layout, so label-fit warnings
+  describe the real model. Update it alongside `rack.scad` if the layout rules change.
 
 ## Splitting into printable tiles (dry-fit dovetails)
 
@@ -182,7 +226,7 @@ python3 tools/build.py --units mm -q        # mm data, quiet, just the result
 - Runs from any directory (paths are derived from the script; the default CSV is
   resolved against the project dir). `-q` silences everything but the result.
 
-## Two-colour 3MF export (base + engraved text inlay)
+## Two-colour 3MF export (base + raised labels)
 
 Single-colour output is unchanged. The model exposes an export selector:
 
@@ -191,26 +235,28 @@ Single-colour output is unchanged. The model exposes an export selector:
 part = "all";   // "all" | "base" | "labels" | "colored" | "info"
 ```
 
-- `part="all"` (default) — base with empty engraved recesses; identical geometry to the
-  single-colour model.
-- `part="base"` — the same base alone (identical mesh to `part="all"`).
-- `part="labels"` — the positive text inlay only, skipping `chamfered_block()` so it
+- `part="all"` (default) — base **plus the raised labels**, fused. This is the single-colour
+  printable: the labels are part of the solid, so a one-colour print still shows the text.
+- `part="base"` — the bare base, **no labels**. Used by the two-colour 3MF, which pairs
+  it with `part="labels"`; the label geometry must appear in exactly one of the two
+  meshes or it renders twice. (It is *not* identical to `part="all"` any more.)
+- `part="labels"` — the raised text only, skipping `chamfered_block()` so it
   renders fast.
 - `part="info"` — a 1 mm cube plus the layout `echo()`s; used by `tools/build.py` to
   read the tile count cheaply. Not a printable part.
-- `part="colored"` — base + inlay together wrapped in `color()` for a **PNG preview
+- `part="colored"` — base + labels together wrapped in `color()` for a **PNG preview
   only** (`base_color`/`label_color` params). `color()` is respected by OpenSCAD's
   preview (OpenCSG) but **ignored by `--render`** (CGAL), which renders everything the
   default yellow, so a coloured PNG must be a preview. Note the preview does not
   evaluate Minkowski — pass `-D 'chamfer=0'` to keep the geometry correct with sharp
   edges, or better, colour the already-chamfered meshes via `import()` (see below).
 
-The inlay is **flush**: `rack_labels_cut()` subtracts text solids extruded
-`engrave_depth + 0.2` (overshoot so the difference is clean), while
-`rack_labels_inlay()` extrudes exactly `engrave_depth` from `-engrave_depth` to `0`
-along the ramp normal, so the inlay fills each recess exactly with its top face
-coplanar with the ramp. Both variants share one placement routine
-(`rack_labels(extrude_h)`), so alignment is automatic.
+The labels are **raised**, not recessed: `rack_labels_solid()` extrudes each glyph from
+`-label_sink` to `label_rise` along +Z. There is no recess to cut and no flush inlay, so
+`rack_labels_cut()` is gone. The two-colour export still works unchanged — it renders
+`part="base"` and `part="labels"` separately and welds them — and the slight overlap from
+`label_sink` is what bonds the two colour groups (a flush, coplanar inlay is the thing
+that risks delaminating).
 
 Build the coloured 3MF with the stdlib-only packer:
 

@@ -26,7 +26,7 @@
 //     row 2's strip follows the slanted wall in plan
 //   - labels are RAISED (label_rise proud) from that strip
 //   - serpentine placement: row 1 fills right-to-left, row 2 left-to-right, so
-//     both ramps taper the same way and each row's smallest hole is on its
+//     same leading side and each row's smallest hole is on its
 //     leading side
 //   - vertical blind holes bottoming on ONE common plane (z = floor_thickness)
 //   - chamfer: every convex edge (including the ramp edges) gets a 45 deg bevel

@@ -4,7 +4,7 @@ Parametric [OpenSCAD](https://openscad.org/) model of a two-row rack for a set o
 impact sockets, generated from a CSV of socket diameters.
 
 `tools/build.py` turns a CSV into a **two-colour 3MF** — the printed base plus a
-flush engraved-label inlay — ready to slice in Bambu Studio or OrcaSlicer.
+raised 0.5 mm labels — ready to slice in Bambu Studio or OrcaSlicer.
 
 ## Requirements
 
