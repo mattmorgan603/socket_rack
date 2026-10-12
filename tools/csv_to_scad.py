@@ -12,7 +12,20 @@ CSV format (blank lines and #-comment lines are ignored):
     1.255,7/8
 
 - diameter: float, in the unit given by --units (mm by default)
-- label:    free text, may be empty; engraved into the row's front ramp
+- label:    free text, may be empty; engraved into the row's front strip
+
+Optional columns give an explicit layout, for when diameter order is not the
+order you want (e.g. a 9/16 socket can be wider than a 1/2 one):
+
+    diameter,label,row,order
+    0.885,3/8,1,1
+    1.255,7/8,2,1
+
+- row:   1 or 2. If ANY row is given, ALL must be, and both rows must be
+         non-empty. Presence switches the model from automatic layout
+         (data_layout="auto", sorted by diameter) to explicit
+         (data_layout="explicit", rack.scad reads rack_rows).
+- order: position within the row. Optional; rows keep CSV order when omitted.
 
 The generated file is data only; all geometry lives in rack.scad.
 Exit code is 0 even when warnings are printed (warnings never affect geometry).
@@ -30,8 +43,7 @@ TEXT_WIDTH_FACTOR = 0.62   # rough glyph advance per em (fit warnings only)
 DEFAULT_GAP_MM = 3.0
 DEFAULT_CLEARANCE_MM = 0.4
 DEFAULT_LABEL_SIZE_MM = 4.0
-DEFAULT_RAMP_DEPTH_MM = 8.0
-DEFAULT_RAMP_RISE_MM = 3.0
+DEFAULT_CHAMFER_MM = 0.8
 
 
 def fail(msg: str) -> "None":
@@ -60,16 +72,21 @@ def parse_args(argv):
                    help="hole clearance, in --units (default: 0.4mm)")
     p.add_argument("--label-size", type=float, default=None, dest="label_size",
                    help="label font size, in --units (default: 4mm)")
-    p.add_argument("--ramp-depth", type=float, default=None, dest="ramp_depth",
-                   help="front ramp depth, in --units (default: 8mm)")
-    p.add_argument("--ramp-rise", type=float, default=None, dest="ramp_rise",
-                   help="front ramp rise, in --units (default: 3mm)")
+    p.add_argument("--front-margin", type=float, default=None,
+                   dest="front_margin",
+                   help="front strip depth, in --units (default: label_size + 2*chamfer)")
+    p.add_argument("--chamfer", type=float, default=None,
+                   help="chamfer size, in --units (default: 0.8mm); only used "
+                        "to derive --front-margin")
     p.add_argument("--no-warn", action="store_true", help="skip label fit warnings")
     return p.parse_args(argv)
 
 
 def read_cylinders(path: Path):
-    """Return list of (diameter: float, label: str)."""
+    """Return list of (diameter: float, label: str, row: int|None, order: int|None).
+
+    `row`/`order` are None when the CSV has no such column (automatic layout).
+    """
     if not path.is_file():
         fail(f"CSV file not found: {path}")
     text = path.read_text(encoding="utf-8")
@@ -88,6 +105,32 @@ def read_cylinders(path: Path):
         fail(f"{path}: header must contain a 'diameter' column "
              f"(expected: diameter,label). Got: {','.join(rows[0])}")
     lcol = header.index("label") if "label" in header else None
+    rcol = header.index("row") if "row" in header else None
+    ocol = header.index("order") if "order" in header else None
+
+    def cell(row, col):
+        return row[col].strip() if col is not None and col < len(row) else ""
+
+    def parse_row(idx, row):
+        raw = cell(row, rcol)
+        if not raw:
+            return None
+        try:
+            v = int(raw)
+        except ValueError:
+            fail(f"{path}: data row {idx}: row {raw!r} is not an integer (1 or 2)")
+        if v not in (1, 2):
+            fail(f"{path}: data row {idx}: row must be 1 or 2, got {v}")
+        return v
+
+    def parse_order(idx, row):
+        raw = cell(row, ocol)
+        if not raw:
+            return None
+        try:
+            return int(raw)
+        except ValueError:
+            fail(f"{path}: data row {idx}: order {raw!r} is not an integer")
 
     cyls = []
     for idx, row in enumerate(rows[1:], start=2):
@@ -102,11 +145,33 @@ def read_cylinders(path: Path):
             fail(f"{path}: data row {idx}: diameter {row[dcol]!r} is not a number")
         if d <= 0:
             fail(f"{path}: data row {idx}: diameter must be > 0, got {d}")
-        label = row[lcol].strip() if lcol is not None and lcol < len(row) else ""
+        label = cell(row, lcol)
         label = label.replace("\n", " ").replace("\r", " ")
-        cyls.append((d, label))
+        cyls.append((d, label, parse_row(idx, row), parse_order(idx, row)))
     if not cyls:
         fail(f"{path}: no cylinder rows found")
+
+    given = [c for c in cyls if c[2] is not None]
+    if given and len(given) != len(cyls):
+        missing = next(i for i, c in enumerate(cyls, start=2) if c[2] is None)
+        fail(f"{path}: data row {missing} has no 'row' value, but other rows do. "
+             f"Give every row a row number (1 or 2), or none at all.")
+    for r in (1, 2):
+        if given and not any(c[2] == r for c in cyls):
+            fail(f"{path}: explicit layout given but row {r} is empty; both rows "
+                 f"must have at least one cylinder")
+    # 'order' is all-or-nothing per row. A partial order has no single sensible
+    # meaning (does the one stated socket move, or do the unstated ones shift?),
+    # so require the whole row to be ordered.
+    for r in (1, 2):
+        members = [c for c in cyls if c[2] == r]
+        with_order = [c for c in members if c[3] is not None]
+        if with_order and len(with_order) != len(members):
+            fail(f"{path}: row {r} has an 'order' on some rows but not all; "
+                 f"give every socket in the row an order, or none")
+        if with_order and len({c[3] for c in with_order}) != len(with_order):
+            fail(f"{path}: row {r} has duplicate 'order' values; orders must be "
+                 f"unique within a row")
     return cyls
 
 
@@ -116,16 +181,31 @@ def scad_escape(s: str) -> str:
 
 
 def emit(cyls, units: str, src_name: str) -> str:
+    """Render cylinders.scad.
+
+    `cyls` is [(d, label, row, order)] with row/order possibly None. When every
+    row is given we emit data_layout="explicit" plus rack_rows (indices into
+    rack_data, in placement order per row); otherwise "auto", which leaves
+    rack.scad to sort and split the data itself.
+    """
+    explicit = bool(cyls) and all(c[2] is not None for c in cyls)
     lines = [
         f"// GENERATED by tools/csv_to_scad.py from {src_name} - do not edit by hand.",
         f"// Regenerate after editing the CSV:",
         f"//     python3 tools/csv_to_scad.py --units {units} -o cylinders.scad {src_name}",
         f'data_units = "{units}";',
+        f'data_layout = "{"explicit" if explicit else "auto"}";',
         "rack_data = [",
     ]
-    for d, label in cyls:
+    for d, label, _, _ in cyls:
         lines.append(f'    [{d:g}, "{scad_escape(label)}"],')
     lines.append("];")
+    if explicit:
+        lines.append("rack_rows = [")
+        for r in (1, 2):
+            members = [i for i, c in enumerate(cyls) if c[2] == r]
+            lines.append("    [" + ", ".join(str(i) for i in members) + "],")
+        lines.append("];")
     return "\n".join(lines) + "\n"
 
 
@@ -148,61 +228,71 @@ def optimal_split(hole_ds, gap):
     return best_s
 
 
-def check_fit(cyls, args, gap, clearance, label_size, ramp_depth, ramp_rise):
+def explicit_layout(cyls):
+    """True when every cylinder carries an explicit row number."""
+    return bool(cyls) and all(c[2] is not None for c in cyls)
+
+
+def check_fit(cyls, args, gap, clearance, label_size, front_margin, chamfer):
     """Approximate label overlap warnings. Advisory only - OpenSCAD has no
     text metrics, so this is the only place fit can be checked."""
     warnings = []
     if args.rows < 1 or args.rows > 2:
         fail("--rows must be 1 or 2")
 
-    ramp_slant = (ramp_depth ** 2 + ramp_rise ** 2) ** 0.5
+    ramp_slant = front_margin  # the strip is flat; this is just the strip depth
     if label_size > ramp_slant:
         warnings.append(
-            f"label_size {label_size:g} exceeds the ramp slant {ramp_slant:g}; "
-            f"labels will not fit on the ramp")
-    if label_size > ramp_depth:
-        warnings.append(
-            f"label_size {label_size:g} is deeper than ramp_depth "
-            f"{ramp_depth:g}; labels will overhang the ramp")
+            f"label_size {label_size:g} exceeds the front strip depth "
+            f"{front_margin:g}; labels will overhang the strip")
 
     n = len(cyls)
-    hole_ds = [d + clearance for d, _ in cyls]
-    if args.rows == 1 or n <= 1:
-        counts = [n]
-    else:
-        s = optimal_split(hole_ds, gap)
-        counts = [s, n - s]
+    hole_ds = [d + clearance for d, _, _, _ in cyls]
 
-    # Per-row even spacing (mirrors rack.scad): each row's pitch is set by that
-    # row's largest hole, so smaller holes simply get wider edge gaps.
-    row_slices, start = [], 0
-    for c in counts:
-        row_slices.append((start, hole_ds[start:start + c]))
-        start += c
+    # row_slices: list of (indices, hole_ds) per row, in PLACEMENT order --
+    # exactly what rack.scad lays out, so the warnings describe the real model.
+    if explicit_layout(cyls):
+        row_slices = []
+        for r in (1, 2):
+            idxs = [i for i, c in enumerate(cyls) if c[2] == r]
+            row_slices.append((idxs, [hole_ds[i] for i in idxs]))
+        counts = [len(i) for i, _ in row_slices]
+    else:
+        if args.rows == 1 or n <= 1:
+            counts = [n]
+        else:
+            s = optimal_split(hole_ds, gap)
+            counts = [s, n - s]
+        # Per-row even spacing (mirrors rack.scad): each row's pitch is set by
+        # that row's largest hole, so smaller holes get wider edge gaps.
+        row_slices, start = [], 0
+        for c in counts:
+            row_slices.append((list(range(start, start + c)),
+                               hole_ds[start:start + c]))
+            start += c
 
     overall = max(row_width(ds, gap) for _, ds in row_slices) + 2 * gap
 
-    for row_i, (start, ds) in enumerate(row_slices):
+    for row_i, (idxs, ds) in enumerate(row_slices):
         if not ds:
             continue
         pitch = max(ds) + gap
         # Serpentine placement, mirroring rack.scad: even rows (front row = 0)
         # fill right-to-left, odd rows left-to-right. idxs = global indices in
         # left-to-right position order.
-        idxs = list(range(start, start + len(ds)))
-        if row_i % 2 == 0:
-            idxs.reverse()
+        if not explicit_layout(cyls) and row_i % 2 == 0:
+            idxs = list(reversed(idxs))
         lr_ds = [hole_ds[j] for j in idxs]
         row_w = row_width(lr_ds, gap)
         x = (overall - row_w) / 2
         centers = [x + lr_ds[0] / 2 + k * pitch for k in range(len(lr_ds))]
         for k, j in enumerate(idxs):
-            _, label = cyls[j]
+            label = cyls[j][1]
             if not label:
                 continue
             w = TEXT_WIDTH_FACTOR * label_size * len(label)
             if k + 1 < len(idxs):
-                _, label2 = cyls[idxs[k + 1]]
+                label2 = cyls[idxs[k + 1]][1]
                 w2 = TEXT_WIDTH_FACTOR * label_size * len(label2) if label2 else 0.0
                 if (w + w2) / 2 > pitch:
                     warnings.append(
@@ -226,24 +316,38 @@ def main(argv=None):
     gap = args.gap if args.gap is not None else from_mm(DEFAULT_GAP_MM, u)
     clearance = args.clearance if args.clearance is not None else from_mm(DEFAULT_CLEARANCE_MM, u)
     label_size = args.label_size if args.label_size is not None else from_mm(DEFAULT_LABEL_SIZE_MM, u)
-    ramp_depth = args.ramp_depth if args.ramp_depth is not None else from_mm(DEFAULT_RAMP_DEPTH_MM, u)
-    ramp_rise = args.ramp_rise if args.ramp_rise is not None else from_mm(DEFAULT_RAMP_RISE_MM, u)
+    chamfer = args.chamfer if args.chamfer is not None else from_mm(DEFAULT_CHAMFER_MM, u)
+    front_margin = args.front_margin if args.front_margin is not None \
+        else label_size + 2 * chamfer
 
     cyls = read_cylinders(args.csv_file)
-    cyls.sort(key=lambda c: c[0])  # smallest to largest (stable for ties)
+    explicit = bool(cyls) and all(c[2] is not None for c in cyls)
+    if explicit:
+        # Placement is the CSV's business: keep CSV order within each row, or
+        # follow `order` where given. No diameter sort -- that is the point.
+        ordered = []
+        for r in (1, 2):
+            members = [c for c in cyls if c[2] == r]
+            if any(c[3] is not None for c in members):
+                members.sort(key=lambda c: (c[3] is None, c[3]))
+            ordered.extend(members)
+        cyls = ordered
+    else:
+        cyls.sort(key=lambda c: c[0])  # smallest to largest (stable for ties)
     out = args.output or args.csv_file.with_suffix(".scad")
 
     counts, warnings = ([], [])
     if not args.no_warn:
         counts, warnings = check_fit(cyls, args, gap, clearance, label_size,
-                                     ramp_depth, ramp_rise)
+                                     front_margin, chamfer)
 
     out.write_text(emit(cyls, u, args.csv_file.name), encoding="utf-8")
 
     n = len(cyls)
-    ds = [d for d, _ in cyls]
+    ds = [d for d, _, _, _ in cyls]
+    layout = "explicit" if explicit_layout(cyls) else "auto"
     print(f"{args.csv_file.name} -> {out.name} (units={u}, {n} cylinder"
-          f"{'s' if n != 1 else ''})")
+          f"{'s' if n != 1 else ''}, layout={layout})")
     if counts:
         print(f"rows: {counts} (informational, must match rack.scad)")
     print(f"diameter range: {min(ds):g} .. {max(ds):g} (+ clearance {clearance:g})")

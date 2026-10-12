@@ -107,10 +107,25 @@ assert(data_units == units,
 n = len(rack_data);
 assert(n > 0,
        "cylinders.scad contains no cylinders - add rows to the CSV and regenerate.");
+
+// Layout mode. "auto" (default): the generator sorted by diameter and the model
+// picks the contiguous split itself. "explicit": the CSV carried row/order
+// columns and rack_rows lists the data indices per row, in placement order.
+layout_mode = is_undef(data_layout) ? "auto" : data_layout;
+assert(layout_mode == "auto" || layout_mode == "explicit",
+       str("data_layout must be \"auto\" or \"explicit\", got \"", layout_mode,
+           "\"; regenerate cylinders.scad"));
+explicit_layout = layout_mode == "explicit";
+assert(!explicit_layout || !is_undef(rack_rows),
+       "data_layout is \"explicit\" but rack_rows is missing - regenerate cylinders.scad");
+
 function sorted_asc(i) = i >= n - 1 ? true
     : rack_data[i][0] <= rack_data[i + 1][0] && sorted_asc(i + 1);
-assert(sorted_asc(0),
-       "cylinders.scad is not sorted smallest-to-largest - regenerate the data.");
+// Only the automatic layout requires sorted data; an explicit layout is
+// placed exactly as the CSV listed it.
+assert(explicit_layout || sorted_asc(0),
+       str("cylinders.scad is not sorted smallest-to-largest - regenerate the ",
+           "data, or give every CSV row an explicit row number."));
 assert(rows == 1 || rows == 2, "rows must be 1 or 2");
 assert(gap >= 0, "gap must be >= 0");
 assert(clearance >= 0, "clearance must be >= 0");
@@ -130,7 +145,8 @@ assert(rows == 1 || n >= 2,
 
 function hole_d(j) = rack_data[j][0] + clearance;
 
-// --- split: contiguous, minimises max(row width) ----------------------------
+// --- automatic split: contiguous, minimises max(row width) ------------------
+// Only used when layout_mode == "auto"; an explicit layout brings its own rows.
 function slice_width(lo, hi) =
     (hi < lo) ? 0
     : (hi - lo) * (max([for (j = [lo : hi]) hole_d(j)]) + gap)
@@ -144,15 +160,31 @@ function best_split(s, best_s, best_c) =
       (c < best_c) ? best_split(s + 1, s, c) : best_split(s + 1, best_s, best_c);
 
 // rows==1 (or a single cylinder) => everything in the front row (split = n)
-split = (rows == 1 || n <= 1) ? n : best_split(1, 1, split_cost(1));
+// `split` is reported by the info echo and consumed by tools/build.py only for
+// the automatic layout; an explicit layout reports -1.
+auto_split = (rows == 1 || n <= 1) ? n : best_split(1, 1, split_cost(1));
+split = explicit_layout ? -1 : auto_split;
 
-function row_lo(i) = i == 0 ? 0 : split;
-function row_hi(i) = i == 0 ? split - 1 : n - 1;
-function row_count(i) = max(0, row_hi(i) - row_lo(i) + 1);
+// The data indices making up row i, left-to-right, BEFORE serpentine reversal.
+// Auto: a contiguous slice of the sorted data. Explicit: rack_rows as emitted.
+function row_data(i) =
+    explicit_layout ? rack_rows[i]
+    : i == 0 ? [for (j = [0 : row_count_auto(i) - 1]) j]
+             : [for (j = [split : n - 1]) j];
+
+function row_count_auto(i) = explicit_layout ? 0
+    : max(0, (i == 0 ? split - 1 : n - 1) - (i == 0 ? 0 : split) + 1);
 
 // serpentine: even rows (front = 0) fill right-to-left, odd rows left-to-right.
+// Applied in both modes, so `order` in the CSV means data order and the
+// serpentine convention still governs which end each row starts from.
 // k is the left-to-right slot; maps to a global data index.
-function row_index(i, k) = (i % 2 == 0) ? row_hi(i) - k : row_lo(i) + k;
+function row_index(i, k) =
+    explicit_layout ? row_data(i)[len(row_data(i)) - 1 - k]
+                     : (i % 2 == 0) ? row_data(i)[len(row_data(i)) - 1 - k]
+                                    : row_data(i)[k];
+
+function row_count(i) = explicit_layout ? len(rack_rows[i]) : row_count_auto(i);
 function row_holes(i) = [for (k = [0 : row_count(i) - 1]) hole_d(row_index(i, k))];
 function row_max_hole(i) = row_count(i) == 0 ? 0 : max(row_holes(i));
 function pitch(i) = row_max_hole(i) + gap;
@@ -321,8 +353,23 @@ function label_y(i, k) = i == 0
 
 BIG = 2 * (L + D + top_max) + 10;   // bounding size for tile-region clipping
 
+// The riser slope is derived from row 1's two END holes, so an explicit layout
+// can make it far steeper than the near-flat default. Warn when it gets big
+// enough to visibly skew the back row or eat the usable depth.
+if (explicit_layout && abs(wall_b) > 0.15) {
+    wall_steep = abs(wall_b) > 0.4 ? "much steeper" : "steeper";
+    wall_end_a = rack_data[row_index(0, 0)][1];
+    wall_end_b = rack_data[row_index(0, row_count(0) - 1)][1];
+    echo(str("WARNING: wall_b=", wall_b, " is ", wall_steep,
+             " than the ~0.04 an automatic layout gives. It is set by the two ",
+             "end sockets of row 1 (", wall_end_a, " and ", wall_end_b,
+             "); put a small socket at each end to flatten it, or accept a ",
+             "visibly skewed back row."));
+}
+
 echo(str("rack: ", n, " cylinders / ", rows, " rows (",
-         [for (i = [0 : rows - 1]) row_count(i)], "), split=", split,
+         [for (i = [0 : rows - 1]) row_count(i)], "), layout=", layout_mode,
+         ", split=", split,
          ", L=", L, " x depth=", D, ", row widths=",
          [for (i = [0 : rows - 1]) row_width(i)],
          ", wall_b=", wall_b, ", wall(0)=", wall_y(0), ", wall(L)=",
