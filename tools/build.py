@@ -8,6 +8,7 @@ parts and packs them into a two-colour 3MF **beside the CSV, named after it**
 Usage:
     python3 tools/build.py                                  # default CSV
     python3 tools/build.py other_sockets.csv
+    python3 tools/build.py other_sockets.csv --rows 1        # force a single row
     python3 tools/build.py other_sockets.csv --stl          # + a single-colour STL
     python3 tools/build.py other_sockets.csv --units mm
     python3 tools/build.py --reuse --keep                   # dev loop
@@ -90,14 +91,20 @@ def resolve_csv(arg):
     sys.exit(f"error: CSV not found: {arg}")
 
 
-def generate_data(csv, units, output, quiet=False):
+def generate_data(csv, units, output, quiet=False, rows=None):
     """Regenerate cylinders.scad, but only rewrite it if the content changed.
 
     Returns True if the file changed (so callers know a re-render is needed).
     """
     tmp = output.with_name(output.stem + ".tmp" + output.suffix)
-    run([sys.executable, TOOLS_DIR / "csv_to_scad.py", "--units", units,
-         "-o", tmp, csv], quiet=quiet)
+    cmd = [sys.executable, TOOLS_DIR / "csv_to_scad.py", "--units", units,
+           "-o", tmp]
+    if rows is not None:
+        # only affects the generator's label-fit warnings, but they must be
+        # computed for the layout actually being built
+        cmd += ["--rows", str(rows)]
+    cmd.append(csv)
+    run(cmd, quiet=quiet)
     new = tmp.read_bytes()
     if output.is_file() and output.read_bytes() == new:
         tmp.unlink()
@@ -183,6 +190,9 @@ def main(argv=None):
                    help=f"CSV to build (default: {DEFAULT_CSV})")
     p.add_argument("--units", choices=["mm", "inch"], default="inch",
                    help="units of the CSV diameters (default: inch)")
+    p.add_argument("--rows", type=int, choices=[1, 2], default=None,
+                   help="force 1 or 2 rows (default: the model's own choice, "
+                        "which is 2 whenever the data allows it)")
     p.add_argument("--base-color", default=None, metavar="HEX",
                    help="base colour (default: #9AA0A6)")
     p.add_argument("--label-color", default=None, metavar="HEX",
@@ -204,6 +214,11 @@ def main(argv=None):
 
     csv = resolve_csv(args.csv)
     out = csv.with_suffix(".3mf")                 # beside the CSV, named after it
+    # Every render (tile query, 3MF parts, STL) shares one -D list, so --rows
+    # cannot be applied to one path and forgotten on another.
+    defines = list(args.define)
+    if args.rows is not None:
+        defines.append(f"rows={args.rows}")
     cylinders = PROJECT_DIR / "cylinders.scad"
     rack = PROJECT_DIR / "rack.scad"
     if not rack.is_file():
@@ -215,14 +230,14 @@ def main(argv=None):
             print("  (--reuse implies --keep so the base STL can be reused)")
 
     # 1. data: CSV -> cylinders.scad (unchanged content keeps its mtime)
-    generate_data(csv, args.units, cylinders, quiet=args.quiet)
+    generate_data(csv, args.units, cylinders, quiet=args.quiet, rows=args.rows)
     data_snapshot = cylinders.read_bytes() if cylinders.is_file() else None
 
     # 2. how many printable tiles does this rack need?
     openscad = args.openscad or shutil.which("openscad")
     if not openscad:
         sys.exit("error: openscad not found on PATH; pass --openscad")
-    n_tiles = query_tiles(openscad, rack, args.units, args.define, quiet=args.quiet)
+    n_tiles = query_tiles(openscad, rack, args.units, defines, quiet=args.quiet)
 
     def make_cmd(out_path, tile):
         c = [sys.executable, TOOLS_DIR / "make_colored_3mf.py",
@@ -238,7 +253,7 @@ def main(argv=None):
             # --reuse can only skip the base render if the base STL was kept, so
             # pair them (announced below).
             c.append("--keep")
-        for d in args.define:
+        for d in defines:
             c += ["--define", d]
         if tile is not None:
             c += ["--define", f"tile={tile}"]
@@ -277,7 +292,7 @@ def main(argv=None):
                  "-D", f'units="{args.units}"']
             if tile is not None:
                 c += ["-D", f"tile={tile}"]
-            for d in args.define:
+            for d in defines:
                 c += ["-D", d]
             # the model must be last, and include <cylinders.scad> needs
             # OPENSCADPATH to resolve (same env as the other renders)

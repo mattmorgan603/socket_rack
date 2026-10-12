@@ -169,6 +169,7 @@ split = explicit_layout ? -1 : auto_split;
 // Auto: a contiguous slice of the sorted data. Explicit: rack_rows as emitted.
 function row_data(i) =
     explicit_layout ? rack_rows[i]
+    : row_count_auto(i) <= 0 ? []
     : i == 0 ? [for (j = [0 : row_count_auto(i) - 1]) j]
              : [for (j = [split : n - 1]) j];
 
@@ -185,7 +186,10 @@ function row_index(i, k) =
                                     : row_data(i)[k];
 
 function row_count(i) = explicit_layout ? len(rack_rows[i]) : row_count_auto(i);
-function row_holes(i) = [for (k = [0 : row_count(i) - 1]) hole_d(row_index(i, k))];
+// Guarded: an empty row would otherwise build the reversed range [0:-1], which
+// OpenSCAD 2021.01 evaluates as [0,-1] rather than empty and indexes off the end.
+function row_holes(i) = row_count(i) == 0 ? []
+    : [for (k = [0 : row_count(i) - 1]) hole_d(row_index(i, k))];
 function row_max_hole(i) = row_count(i) == 0 ? 0 : max(row_holes(i));
 function pitch(i) = row_max_hole(i) + gap;
 function row_width_base(i) = row_count(i) == 0 ? 0
@@ -328,8 +332,12 @@ function wall_y(x) = wall_line(x) + wall_shift;
 // --- row 2 depth (rear-aligned, its front-most hole starts at the strip crest)
 wall_span = sqrt(1 + wall_b * wall_b);
 function crest_y(x) = wall_y(x) + front_margin * wall_span;
-D = max([for (k = [0 : row_count(1) - 1])
-             crest_y(hole_x(1, k)) + row_holes(1)[k]]) + back_margin;
+// With a single row there is no back row to set the depth, so derive it from
+// row 1's own extent: its strip, its widest hole, then the rear margin.
+D = row_count(1) > 0
+    ? max([for (k = [0 : row_count(1) - 1])
+               crest_y(hole_x(1, k)) + row_holes(1)[k]]) + back_margin
+    : front_margin + row_max_hole(0) + back_margin;
 
 function tier_top(i) = first_row_height + i * row_step;
 top_max = tier_top(rows - 1);
@@ -379,7 +387,16 @@ echo(str("split: ", n_tiles, " tile(s), ", n_joints, " seam(s), joint_len=", joi
          ", max_tile=", max_tile, ", L_base=", L_base, ", L=", L));
 
 // ---------------------------------------------------------------------------
-module row0_pts_mod() { polygon([[0, 0], [L, 0], [L, wall_y(L)], [0, wall_y(0)]]); }
+// Row 1's back edge is the slanted wall line, because with two rows that line
+// is the SHARED boundary with row 2. With a single row there is nothing to
+// share it with, so the back goes straight back to D -- otherwise the rack
+// comes out as a wedge tapering along its length.
+module row0_pts_mod() {
+    if (row_count(1) > 0)
+        polygon([[0, 0], [L, 0], [L, wall_y(L)], [0, wall_y(0)]]);
+    else
+        polygon([[0, 0], [L, 0], [L, D], [0, D]]);
+}
 module row1_pts_mod() {
     polygon([[0, wall_y(0)], [L, wall_y(L)], [L, D], [0, D]]);
 }

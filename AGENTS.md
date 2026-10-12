@@ -200,10 +200,26 @@ then writes the two-colour 3MF **beside the CSV, named after it**
 ```sh
 python3 tools/build.py                      # default CSV -> craftsman_sae_impact.3mf
 python3 tools/build.py other_sockets.csv    # -> other_sockets.3mf (beside that CSV)
+python3 tools/build.py --rows 1             # force a single row
 python3 tools/build.py --stl                # also write other_sockets.stl (single colour)
 python3 tools/build.py --reuse              # fast dev loop (implies --keep)
 python3 tools/build.py --units mm -q        # mm data, quiet, just the result
 ```
+
+- **`--rows 1|2`** forces the row count. Without it the model decides (2 whenever the
+  data allows). It is threaded to **every** render — the tile query, both 3MF parts and
+  the STL — via one shared defines list, so a flag cannot be applied to one path and
+  missed on another. It is also passed to the generator as `--rows`, so the label-fit
+  warnings are computed for the layout actually being built.
+  - A single row is much longer, so it will usually trip the tile split (the 8-socket
+    3/8 set goes 128mm -> 269mm and splits in two).
+  - Two model fixes were needed to make `rows=1` work at all. Both were the same
+    reversed-range trap: `[0 : row_count(1) - 1]` with an empty row 2 evaluates as
+    `[0,-1]`, not empty, which indexed off the end and left `D` **undef** (49 warnings,
+    `depth=undef`). `row_holes()`, `row_data()` and `D` are now guarded.
+  - With no second row, row 1's back edge goes straight back to `D` instead of following
+    the slanted `wall_y` line. That line is the *shared* boundary with row 2; reusing it
+    alone made a single-row rack a wedge tapering along its length.
 
 - **`--stl` also writes `<stem>.stl`**, a single-colour `part="all"` render (base with
   the raised labels fused). Use it when the consumer cannot read 3MF: **f3d 2.2.x has no
