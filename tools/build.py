@@ -108,6 +108,26 @@ def generate_data(csv, units, output, quiet=False):
     return True
 
 
+def check_data_unchanged(cylinders, expected, quiet=False):
+    """Warn if cylinders.scad was rewritten by another build while we rendered.
+
+    cylinders.scad is a single fixed-name file shared by every build, so two
+    builds of different CSVs running at once silently feed each other's data to
+    rack.scad -- the second render picks up the first one's sockets. The symptom
+    is baffling (a tile index that suddenly does not exist, or the wrong rack).
+    Catch it here rather than leave it to be diagnosed from the geometry.
+    """
+    if not cylinders.is_file() or cylinders.read_bytes() == expected:
+        return True
+    print(f"error: {cylinders.name} changed while this build was rendering.",
+          file=sys.stderr)
+    print("       Another build of a different CSV is running concurrently and "
+          "overwrote the shared\n       data file. The output above may be built "
+          "from the wrong sockets. Re-run this build alone.",
+          file=sys.stderr)
+    return False
+
+
 def query_tiles(openscad, rack, units, defines, quiet=False):
     """Ask rack.scad how many printable tiles it needs (0 => single piece).
 
@@ -196,6 +216,7 @@ def main(argv=None):
 
     # 1. data: CSV -> cylinders.scad (unchanged content keeps its mtime)
     generate_data(csv, args.units, cylinders, quiet=args.quiet)
+    data_snapshot = cylinders.read_bytes() if cylinders.is_file() else None
 
     # 2. how many printable tiles does this rack need?
     openscad = args.openscad or shutil.which("openscad")
@@ -267,7 +288,7 @@ def main(argv=None):
             stl_outputs.append(stl)
 
     # 5. best-effort validation against the slicers' reader
-    ok = True
+    ok = check_data_unchanged(cylinders, data_snapshot, quiet=args.quiet)
     for path in outputs:
         if not validate(path, quiet=args.quiet):
             print(f"error: {path} failed lib3mf validation", file=sys.stderr)

@@ -223,6 +223,13 @@ python3 tools/build.py --units mm -q        # mm data, quiet, just the result
   guess. Each tile repeats the base render's Minkowski sums, so a 2-tile build is
   roughly 2× a single one. Pass `--define max_tile=0` to force one piece, or
   `--define max_tile=NN` to change the limit (in model units, i.e. inches).
+- **Never run two builds of different CSVs at the same time.** `cylinders.scad` is a
+  single fixed-name file that every build writes, so a concurrent build of another CSV
+  overwrites the data mid-render and each build silently picks up the other's sockets.
+  The symptom is baffling and does not look like a race — e.g. `tile must be 0, -1, or
+  1..1` when the rack you asked for plainly needs two tiles. `build.py` now detects the
+  file changing under it and fails with that explanation, but the fix is to serialise
+  builds (or copy the tree and build there).
 - `--units` (default `inch`) is forced on **both** the generator and `rack.scad`
   (`-D units=...`), so the data file and the model can never disagree.
 - `cylinders.scad` (the fixed-name file `rack.scad` includes) is only rewritten
