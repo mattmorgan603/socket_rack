@@ -341,6 +341,24 @@ python3 tools/make_colored_3mf.py --output craftsman_sae_impact.3mf
   yet still get a lib3mf warning the slicers care about (see the default-property note
   above). Exits 2 if lib3mf isn't installed.
 
+### What Bambu Studio says when it opens one (both are expected)
+
+- **"The 3mf file has invalid config, load geometry data only"** — *not a defect in this
+  file.* Bambu wants a slicer project (printer, filament, per-extruder settings) and a
+  geometry-only 3MF has none, so it warns and loads the geometry only. Every non-Bambu
+  3MF gets this (tracked as bambu/BambuStudio#11927, "Valid geometry-only 3MF files show
+  'invalid config'"). It prints with whatever settings are selected in the app. Suppress
+  it only by embedding a full Bambu project, which this stdlib-only packer cannot do.
+- **"This file contains several objects positioned at multiple heights..."** — because
+  the base and the labels are two `<object>`s and the labels sit proud of the base, so
+  Bambu asks whether to treat them as one object with parts. Answering the question is
+  fine; both meshes and both colours load either way.
+  - Collapsing them into one object with `<part>`/`<m:partoid>` would remove the prompt,
+    but **every** part-based layout was tested against the system lib3MF 1.8.1 and
+    rejected with `Invalid Element in namespace` (plain `<part>`, `m:partoid`, and the
+    pure-container form alike). The two-object layout is the one that validates with 0
+    warnings, so it stays. Revisit only with a newer lib3mf.
+
 ### Coloured PNG preview
 
 OpenSCAD 2021.01 can't show the chamfer and the colours in one pass (`--render` drops
