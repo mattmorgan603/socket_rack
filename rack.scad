@@ -13,7 +13,7 @@
 //   - at most 2 rows; the ascending-sorted data is split contiguously at the
 //     point that minimises the overall length (i.e. minimises max row width)
 //   - row 1 (front) holes are FRONT-aligned: every hole's front edge sits at the
-//     same distance (ramp_depth) from the row's front edge
+//     same distance (front_margin) from the row's front edge
 //   - row 2 (back) holes are REAR-aligned: every hole's rear edge sits at the same
 //     distance (back_margin) from the row's rear edge
 //   - each row uses one even pitch = row_max_hole + gap (its largest hole sets the
@@ -22,9 +22,9 @@
 //   - the riser between the two tier tops is SLANTED in plan: its line is parallel
 //     to the line through row 1's two end-hole back edges, shifted back so every
 //     row-1 hole clears it by back_margin
-//   - a ramp (ramp_depth deep / ramp_rise high) runs along each row's front edge;
-//     row 2's ramp follows the slanted wall
-//   - labels are ENGRAVED (recessed) into the ramps - single colour
+//   - a flat margin strip (front_margin deep) runs along each row's front edge;
+//     row 2's strip follows the slanted wall in plan
+//   - labels are RAISED (label_rise proud) from that strip
 //   - serpentine placement: row 1 fills right-to-left, row 2 left-to-right, so
 //     both ramps taper the same way and each row's smallest hole is on its
 //     leading side
@@ -48,14 +48,25 @@ end_margin = gap;                // solid material left/right of the longest row
 floor_thickness = from_mm(4);    // constant material below every hole
 back_margin = from_mm(3);        // material behind row-1 holes / ahead of row-2 rear
 
-/* [Ramps + labels] */
-ramp_depth = from_mm(8);         // plan depth of the front ramp strip (label strip)
-ramp_rise = from_mm(3);          // how far the ramp drops over ramp_depth (~21 deg)
-label_size = from_mm(4);         // font size of the engraved labels
-engrave_depth = from_mm(0.6);    // how deep labels are recessed into the ramp
+/* [Front strip + labels] */
+label_size = from_mm(4);         // font size of the labels
+label_rise = from_mm(0.5);       // how far the labels stand proud of the strip
+label_sink = from_mm(0.02);      // how far the label solid sinks back into the strip;
+                                 // keeps it fused to the base in one colour
 
 /* [Chamfer] */
 chamfer = from_mm(0.8);          // 45 deg bevel on convex edges (0 = off)
+
+// Flat strip in front of each row's holes, carrying the labels.
+//
+// Defined here, after `chamfer`, because OpenSCAD ignores forward references:
+// a variable used before its assignment evaluates to undef.
+//
+// Sized from measurement, not estimate: a `text()` glyph at size s is about
+// s deep (the font em box), NOT the cap height, so the label needs
+// label_size + 2*chamfer to clear the bevel on both the front edge and the
+// hole side. A narrower strip leaves the glyphs overhanging the front chamfer.
+front_margin = label_size + 2 * chamfer;
 
 /* [Split into printable tiles] */
 max_tile = from_mm(250);         // max tile length (0 = never split)
@@ -104,20 +115,16 @@ assert(rows == 1 || rows == 2, "rows must be 1 or 2");
 assert(gap >= 0, "gap must be >= 0");
 assert(clearance >= 0, "clearance must be >= 0");
 assert(back_margin >= 0, "back_margin must be >= 0");
-assert(ramp_depth > 0, "ramp_depth must be > 0");
-assert(ramp_rise >= 0, "ramp_rise must be >= 0");
-assert(ramp_rise < ramp_depth, "ramp_rise must be < ramp_depth");
-assert(ramp_depth >= label_size,
-       str("ramp_depth (", ramp_depth, ") must be >= label_size (", label_size,
-           ") so labels fit on the ramp"));
-assert(engrave_depth > 0 && engrave_depth < ramp_rise,
-       "engrave_depth must be in (0, ramp_rise)");
+assert(front_margin > 0, "front_margin must be > 0");
+assert(label_rise > 0, "label_rise must be > 0");
+assert(front_margin >= label_size + 2 * chamfer,
+       str("front_margin (", front_margin, ") must be >= label_size + 2*chamfer (",
+           label_size + 2 * chamfer, ") so raised labels clear the front bevel"));
 assert(chamfer >= 0, "chamfer must be >= 0");
-assert(row_step > ramp_rise,
-       "row_step must exceed ramp_rise so the riser survives the row-2 ramp");
-assert(first_row_height > ramp_rise + floor_thickness,
-       str("first_row_height (", first_row_height, ") must exceed ramp_rise + ",
-           "floor_thickness (", ramp_rise + floor_thickness, ")"));
+assert(row_step > 0, "row_step must be > 0");
+assert(first_row_height > floor_thickness,
+       str("first_row_height (", first_row_height, ") must exceed floor_thickness (",
+           floor_thickness, ")"));
 assert(rows == 1 || n >= 2,
        "a 2-row rack needs at least 2 cylinders");
 
@@ -252,8 +259,12 @@ if (max_tile > 0 && max([for (g = [1 : n_tiles]) tile_width_n(n_tiles, g)]) > ma
 function bound(g) = bound_n(n_tiles, g);
 // how many shared seams fall left of socket k in row i, i.e. how many ribs the
 // sockets from k onward are shifted right by
+// The n_joints == 0 guard is load-bearing: OpenSCAD 2021.01 treats the reversed
+// range [1:0] as [1,0] rather than empty, so seam_x(0) == 0 would match every
+// hole and shift the whole rack right by joint_len.
 function joints_before(i, k) =
-    len([for (j = [1 : n_joints]) if (seam_x(j) < base_hole_x(i, k)) j]);
+    n_joints < 1 ? 0
+                 : len([for (j = [1 : n_joints]) if (seam_x(j) < base_hole_x(i, k)) j]);
 
 function row_width(i) = row_count(i) == 0 ? 0 : row_width_base(i) + n_joints * joint_len;
 max_row_width = max([for (i = [0 : rows - 1]) row_width(i)]);
@@ -268,23 +279,23 @@ function seam_x(j) = bound(j);
 
 // --- slanted inter-row wall -------------------------------------------------
 // Line through row 1's (front row's) two end-hole back edges.
-// back edge of a front-aligned hole = ramp_depth + hole diameter.
+// back edge of a front-aligned hole = front_margin + hole diameter.
 wall_x_left = hole_x(0, 0);
-wall_be_left = ramp_depth + row_holes(0)[0];
+wall_be_left = front_margin + row_holes(0)[0];
 wall_x_right = hole_x(0, row_count(0) - 1);
-wall_be_right = ramp_depth + row_holes(0)[row_count(0) - 1];
+wall_be_right = front_margin + row_holes(0)[row_count(0) - 1];
 wall_b = row_count(0) < 2 ? 0
     : (wall_be_right - wall_be_left) / (wall_x_right - wall_x_left);
 function wall_line(x) = wall_be_left + wall_b * (x - wall_x_left);
 // Shift the line back so every row-1 hole clears by back_margin.
 function wall_req(k) =
-    ramp_depth + row_holes(0)[k] + back_margin - wall_line(hole_x(0, k));
+    front_margin + row_holes(0)[k] + back_margin - wall_line(hole_x(0, k));
 wall_shift = max([for (k = [0 : row_count(0) - 1]) wall_req(k)]);
 function wall_y(x) = wall_line(x) + wall_shift;
 
-// --- row 2 depth (rear-aligned, its front-most hole starts at the ramp crest)
+// --- row 2 depth (rear-aligned, its front-most hole starts at the strip crest)
 wall_span = sqrt(1 + wall_b * wall_b);
-function crest_y(x) = wall_y(x) + ramp_depth * wall_span;
+function crest_y(x) = wall_y(x) + front_margin * wall_span;
 D = max([for (k = [0 : row_count(1) - 1])
              crest_y(hole_x(1, k)) + row_holes(1)[k]]) + back_margin;
 
@@ -294,29 +305,21 @@ top_max = tier_top(rows - 1);
 // --- hole centre lines ------------------------------------------------------
 // row 1 front-aligned, row 2 rear-aligned
 function hole_y(i, k) = i == 0
-    ? ramp_depth + row_holes(i)[k] / 2
+    ? front_margin + row_holes(i)[k] / 2
     : D - back_margin - row_holes(i)[k] / 2;
 
-// --- ramp / label frame -----------------------------------------------------
-theta = atan2(ramp_rise, ramp_depth);
-cos_t = cos(theta);
-sin_t = sin(theta);
-e1 = [1 / wall_span, wall_b / wall_span, 0];           // along the wall (plan)
+// The label strip is flat in Z (the rack has no ramp), so label placement is a
+// plain translate. Row 2's strip is slanted in PLAN only (it follows wall_y), so
+// its depth is measured perpendicular to the wall.
 pH = [-wall_b / wall_span, 1 / wall_span, 0];          // perp to wall, pointing back
-nN = [sin_t * wall_b / wall_span, -sin_t / wall_span, cos_t];   // ramp normal
-e2 = [-cos_t * wall_b / wall_span, cos_t / wall_span, sin_t];   // up the ramp
-function ramp_frame(p) = [
-    [e1[0], e2[0], nN[0], p[0]],
-    [e1[1], e2[1], nN[1], p[1]],
-    [e1[2], e2[2], nN[2], p[2]],
-    [0, 0, 0, 1]];
-// point on row-2's ramp at perpendicular depth ramp_depth/2 behind the wall
-function ramp_mid(x) = [
-    x + (ramp_depth / 2) * pH[0],
-    wall_y(x) + (ramp_depth / 2) * pH[1],
-    tier_top(1) - ramp_rise + (ramp_depth / 2) * tan(theta)];
 
-BIG = 2 * (L + D + top_max) + 10;   // bounding size for ramp cut cubes
+// label centre for row i, socket k: half a front_margin behind the row's front
+// edge (row 0's front edge is y=0, row 2's is wall_y).
+function label_y(i, k) = i == 0
+    ? front_margin / 2
+    : wall_y(hole_x(1, k)) + (front_margin / 2) * pH[1];
+
+BIG = 2 * (L + D + top_max) + 10;   // bounding size for tile-region clipping
 
 echo(str("rack: ", n, " cylinders / ", rows, " rows (",
          [for (i = [0 : rows - 1]) row_count(i)], "), split=", split,
@@ -334,37 +337,13 @@ module row1_pts_mod() {
     polygon([[0, wall_y(0)], [L, wall_y(L)], [L, D], [0, D]]);
 }
 
-// subtract only the material of a tier that sits above its ramp plane
-module ramp_cut_row0() {
-    translate([0, 0, tier_top(0) - ramp_rise])
-        rotate([theta, 0, 0])
-            translate([-BIG, -BIG, 0])
-                cube([2 * BIG, 2 * BIG, BIG]);
-}
-module ramp_cut_row1() {
-    multmatrix(ramp_frame([0, wall_y(0), tier_top(1) - ramp_rise]))
-        translate([-BIG, -BIG, 0])
-            cube([2 * BIG, 2 * BIG, BIG]);
-}
-
+// Rows are flat-topped: the front strip is level with the tier top, so there is
+// no ramp plane to subtract. The chamfer in chamfered_block() bevels the tier
+// edges (including the strip's outer edge) as it does every other convex edge.
 module rack_block() {
     union() {
-        if (row_count(0) > 0)
-            difference() {
-                linear_extrude(height = tier_top(0)) row0_pts_mod();
-                intersection() {
-                    linear_extrude(height = top_max + 1) row0_pts_mod();
-                    ramp_cut_row0();
-                }
-            }
-        if (row_count(1) > 0)
-            difference() {
-                linear_extrude(height = tier_top(1)) row1_pts_mod();
-                intersection() {
-                    linear_extrude(height = top_max + 1) row1_pts_mod();
-                    ramp_cut_row1();
-                }
-            }
+        if (row_count(0) > 0) linear_extrude(height = tier_top(0)) row0_pts_mod();
+        if (row_count(1) > 0) linear_extrude(height = tier_top(1)) row1_pts_mod();
     }
 }
 
@@ -378,43 +357,21 @@ module rack_holes() {
                              d = row_holes(i)[k]);
 }
 
-// labels are recessed into the ramps (subtract these solids)
-// rack_labels_cut() subtracts overshooting solids to engrave the recesses;
-// rack_labels_inlay() emits positive solids filling the recess exactly (flush).
-// Both share one placement routine; only the extrude height differs.
-module rack_labels(extrude_h) {
-    if (row_count(0) > 0)
-        for (k = [0 : row_count(0) - 1]) {
-            lbl = rack_data[row_index(0, k)][1];
-            if (len(lbl) > 0)
-                translate([hole_x(0, k), ramp_depth / 2,
-                           tier_top(0) - ramp_rise / 2])
-                    rotate([theta, 0, 0])
-                        translate([0, 0, -engrave_depth])
-                            linear_extrude(height = extrude_h)
-                                text(lbl, size = label_size,
-                                     halign = "center", valign = "center");
-        }
-    if (row_count(1) > 0)
-        for (k = [0 : row_count(1) - 1]) {
-            lbl = rack_data[row_index(1, k)][1];
-            if (len(lbl) > 0)
-                multmatrix(ramp_frame(ramp_mid(hole_x(1, k))))
-                    translate([0, 0, -engrave_depth])
-                        linear_extrude(height = extrude_h)
+// Labels stand PROUD of the flat strip: each glyph is extruded along +Z from
+// -label_sink (a hair inside the base, so the two colour groups bond instead of
+// sharing a coplanar face) up to label_rise.
+module rack_labels_solid() {
+    for (i = [0 : rows - 1])
+        if (row_count(i) > 0)
+            for (k = [0 : row_count(i) - 1]) {
+                lbl = rack_data[row_index(i, k)][1];
+                if (len(lbl) > 0)
+                    translate([hole_x(i, k), label_y(i, k),
+                               tier_top(i) - label_sink])
+                        linear_extrude(height = label_sink + label_rise)
                             text(lbl, size = label_size,
                                  halign = "center", valign = "center");
-        }
-}
-
-module rack_labels_cut() {
-    // overshoots the ramp surface by 0.2 so the difference is clean
-    rack_labels(engrave_depth + 0.2);
-}
-
-module rack_labels_inlay() {
-    // spans exactly [-engrave_depth, 0] along the ramp normal -> flush
-    rack_labels(engrave_depth);
+            }
 }
 
 // ---------------------------------------------------------------------------
@@ -557,7 +514,6 @@ module tile_solid(g) {
                 for (i = active_rows) dovetail_prism(i, j, 0, 0);           // tenon
         }
         rack_holes();
-        rack_labels_cut();
         for (j = [1 : n_joints]) if (g == j + 1)
             for (i = active_rows) dovetail_prism(i, j, joint_clearance, from_mm(1)); // groove
     }
@@ -573,12 +529,15 @@ module all_tiles() {
 module all_tiles_labels() {
     for (g = [1 : n_tiles])
         translate([tile_offset(g) - tile_min_x(g), 0, 0])
-            intersection() { rack_labels_inlay(); tile_region(g); }
+            intersection() { rack_labels_solid(); tile_region(g); }
 }
 
+// The bare base, with NO labels. This is what part="base" exports, and what the
+// two-colour 3MF pairs with part="labels" — the label geometry must appear in
+// exactly one of the two meshes or it renders twice.
 module base_object() {
     if (tile == 0)
-        difference() { chamfered_block(); rack_holes(); rack_labels_cut(); }
+        difference() { chamfered_block(); rack_holes(); }
     else if (tile == -1)
         all_tiles();
     else
@@ -587,17 +546,18 @@ module base_object() {
 
 module labels_object() {
     if (tile == 0)
-        rack_labels_inlay();
+        rack_labels_solid();
     else if (tile == -1)
         all_tiles_labels();
     else
-        intersection() { rack_labels_inlay(); tile_region(tile); }
+        intersection() { rack_labels_solid(); tile_region(tile); }
 }
 
 // ---------------------------------------------------------------------------
 scale(U)
 union() {
-    if (part == "all" || part == "base") base_object();
+    if (part == "all") union() { base_object(); labels_object(); }
+    if (part == "base") base_object();
     if (part == "labels") labels_object();
     if (part == "colored") {
         // two-colour PNG preview only: color() is ignored on mesh export
