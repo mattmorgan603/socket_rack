@@ -8,6 +8,7 @@ parts and packs them into a two-colour 3MF **beside the CSV, named after it**
 Usage:
     python3 tools/build.py                                  # default CSV
     python3 tools/build.py other_sockets.csv
+    python3 tools/build.py other_sockets.csv --stl          # + a single-colour STL
     python3 tools/build.py other_sockets.csv --units mm
     python3 tools/build.py --reuse --keep                   # dev loop
 
@@ -60,16 +61,17 @@ TOOLS_DIR = PROJECT_DIR / "tools"
 DEFAULT_CSV = "craftsman_sae_impact.csv"
 
 
-def run(cmd, quiet=False):
+def run(cmd, quiet=False, env=None):
     """Run a subprocess, streaming its output; abort on non-zero exit.
 
     In quiet mode the child's output is captured and only shown if it fails.
     """
     if not quiet:
         print("+", " ".join(str(c) for c in cmd), flush=True)
-        proc = subprocess.run([str(c) for c in cmd])
+        proc = subprocess.run([str(c) for c in cmd], env=env)
     else:
-        proc = subprocess.run([str(c) for c in cmd], stdout=subprocess.PIPE,
+        proc = subprocess.run([str(c) for c in cmd], env=env,
+                              stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True)
     if proc.returncode != 0:
         if quiet and proc.stdout:
@@ -154,7 +156,8 @@ def validate(path, quiet=False):
 
 def main(argv=None):
     p = argparse.ArgumentParser(
-        description="Build the two-colour socket-rack 3MF from a CSV.",
+        description="Build the two-colour socket-rack 3MF (and optionally an STL) "
+                    "from a CSV.",
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     p.add_argument("csv", nargs="?", default=DEFAULT_CSV,
                    help=f"CSV to build (default: {DEFAULT_CSV})")
@@ -164,6 +167,9 @@ def main(argv=None):
                    help="base colour (default: #9AA0A6)")
     p.add_argument("--label-color", default=None, metavar="HEX",
                    help="label colour (default: #FF6F00)")
+    p.add_argument("--stl", action="store_true",
+                   help="also write <stem>.stl (single colour, base+labels "
+                        "fused) for viewers/slicers with no 3MF support")
     p.add_argument("--reuse", action="store_true",
                    help="skip an up-to-date base render (implies --keep)")
     p.add_argument("--keep", action="store_true",
@@ -219,6 +225,7 @@ def main(argv=None):
 
     # 3. colour 3MF(s): base + labels -> <stem>.3mf (one file per tile)
     outputs = []
+    stl_outputs = []
     if n_tiles <= 1:
         outputs.append(out)
         run(make_cmd(out, None), quiet=args.quiet)
@@ -232,7 +239,34 @@ def main(argv=None):
             outputs.append(out_g)
             run(make_cmd(out_g, g), quiet=args.quiet)
 
-    # 4. best-effort validation against the slicers' reader
+    # 4. optional single-colour STL (base + raised labels fused)
+    #    Some viewers -- f3d 2.2.x among them -- cannot read 3MF at all, and the
+    #    intermediate _base/_labels STLs are deleted unless --keep is passed.
+    if args.stl:
+        stl_env = dict(os.environ)
+        stl_env["OPENSCADPATH"] = str(rack.parent) + (
+            os.pathsep + stl_env["OPENSCADPATH"]
+            if stl_env.get("OPENSCADPATH") else "")
+        for g in range(1, n_tiles + 1):
+            tile = None if n_tiles <= 1 else g
+            stl = out.with_name(out.stem +
+                               ("" if n_tiles <= 1 else f"_tile{g}of{n_tiles}")
+                               + ".stl")
+            c = [openscad, "-o", stl, "-D", 'part="all"',
+                 "-D", f'units="{args.units}"']
+            if tile is not None:
+                c += ["-D", f"tile={tile}"]
+            for d in args.define:
+                c += ["-D", d]
+            # the model must be last, and include <cylinders.scad> needs
+            # OPENSCADPATH to resolve (same env as the other renders)
+            c.append(str(rack))
+            if not args.quiet:
+                print(f"writing {stl.name} (single colour)")
+            run(c, quiet=args.quiet, env=stl_env)
+            stl_outputs.append(stl)
+
+    # 5. best-effort validation against the slicers' reader
     ok = True
     for path in outputs:
         if not validate(path, quiet=args.quiet):
@@ -241,11 +275,11 @@ def main(argv=None):
     if not ok:
         sys.exit(1)
 
-    if n_tiles <= 1:
-        print(f"built {out.name}")
-    else:
-        print(f"built {n_tiles} tiles: "
-              + ", ".join(p.name for p in outputs))
+    built = [out.name] if n_tiles <= 1 else \
+        [f"{n_tiles} tiles: " + ", ".join(p.name for p in outputs)]
+    if stl_outputs:
+        built.append("STL: " + ", ".join(p.name for p in stl_outputs))
+    print("built " + "; ".join(built))
     return 0
 
 

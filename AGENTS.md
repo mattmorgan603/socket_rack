@@ -200,9 +200,18 @@ then writes the two-colour 3MF **beside the CSV, named after it**
 ```sh
 python3 tools/build.py                      # default CSV -> craftsman_sae_impact.3mf
 python3 tools/build.py other_sockets.csv    # -> other_sockets.3mf (beside that CSV)
+python3 tools/build.py --stl                # also write other_sockets.stl (single colour)
 python3 tools/build.py --reuse              # fast dev loop (implies --keep)
 python3 tools/build.py --units mm -q        # mm data, quiet, just the result
 ```
+
+- **`--stl` also writes `<stem>.stl`**, a single-colour `part="all"` render (base with
+  the raised labels fused). Use it when the consumer cannot read 3MF: **f3d 2.2.x has no
+  3MF reader at all** and rejects the file with *"not a file of a supported file format"*,
+  even though the 3MF is valid. The 3MF remains the primary artefact — it is the
+  two-colour one, and Bambu Studio / OrcaSlicer read it. The STL is single colour.
+- `--stl` follows the tile split: a multi-tile rack writes one STL per tile, named to
+  match its 3MF (`<stem>_tile1of2.stl`, …).
 
 - Output is always `<csv stem>.3mf` next to the CSV. A full build is ~2.5 min
   (the base render's two Minkowski sums dominate); with `--reuse` an unchanged

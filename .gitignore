@@ -7,3 +7,5 @@ cylinders.scad
 *.3mf
 *.stl
 *.tmp.scad
+*~
+*.png
