@@ -45,6 +45,9 @@ row_step = from_mm(10);          // height added to each subsequent row
 gap = from_mm(3);                // gap between adjacent holes in a row
 clearance = from_mm(1.0);        // added to every hole diameter (0 = exact fit)
 end_margin = gap;                // solid material left/right of the longest row
+spread_rows = true;              // spread each row across the full rack length so
+                                 // no row is left with dead space at its ends
+                                 // (false = pack each row at its own pitch)
 floor_thickness = from_mm(4);    // constant material below every hole
 back_margin = from_mm(3);        // material behind row-1 holes / ahead of row-2 rear
 
@@ -194,8 +197,34 @@ function row_count(i) = explicit_layout ? len(rack_rows[i]) : row_count_auto(i);
 function row_holes(i) = row_count(i) == 0 ? []
     : [for (k = [0 : row_count(i) - 1]) hole_d(row_index(i, k))];
 function row_max_hole(i) = row_count(i) == 0 ? 0 : max(row_holes(i));
-function pitch(i) = row_max_hole(i) + gap;
+
+// Natural, unstretched layout: each row packs at its own widest hole + gap.
+// This decides how long the rack IS -- the widest row sets L and the rest are
+// measured against it.
+function pitch_natural(i) = row_max_hole(i) + gap;
+function row_width_natural(i) = row_count(i) == 0 ? 0
+    : row_count(i) == 1 ? row_holes(i)[0]
+    : (row_count(i) - 1) * pitch_natural(i)
+      + (row_holes(i)[0] + row_holes(i)[row_count(i) - 1]) / 2;
+
+max_row_width_natural = max([for (i = [0 : rows - 1]) row_width_natural(i)]);
+L_base = max_row_width_natural + 2 * end_margin;
+usable_w = L_base - 2 * end_margin;      // width every row may span
+
+// Actual pitch. By default a row with fewer or smaller sockets would just be
+// centred inside L, leaving dead space at both ends (a row of six 18.8mm holes
+// packed at 21.8mm pitch is only 128mm wide inside a 178mm rack). So derive the
+// pitch from the space available instead, and every row fills the rack end to
+// end. Set spread_rows = false for the old tight-packing behaviour.
+//
+// A single-socket row cannot be stretched (no gap to grow), so it keeps its
+// natural pitch and is simply centred.
+function pitch(i) = !spread_rows || row_count(i) < 2 ? pitch_natural(i)
+    : (usable_w - (row_holes(i)[0] + row_holes(i)[row_count(i) - 1]) / 2)
+      / (row_count(i) - 1);
+
 function row_width_base(i) = row_count(i) == 0 ? 0
+    : row_count(i) == 1 ? row_holes(i)[0]
     : (row_count(i) - 1) * pitch(i)
       + (row_holes(i)[0] + row_holes(i)[row_count(i) - 1]) / 2;
 
@@ -212,7 +241,6 @@ function row_width_base(i) = row_count(i) == 0 ? 0
 // shared gaps are rare, this can force a lopsided split. That is deliberate; the
 // alternative silently produces stepped, non-interchangeable tiles.)
 max_row_width_base = max([for (i = [0 : rows - 1]) row_width_base(i)]);
-L_base = max_row_width_base + 2 * end_margin;
 
 active_rows   = [for (i = [0 : rows - 1]) if (row_count(i) > 0) i];
 min_row_count = min([for (i = active_rows) row_count(i)]);

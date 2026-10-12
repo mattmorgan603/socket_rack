@@ -37,9 +37,18 @@ python3 tools/csv_to_scad.py --units inch -o cylinders.scad craftsman_sae_impact
 - **Row 1 (front) is front-aligned**: every hole's front edge sits at `front_margin` from
   the row's front edge. **Row 2 (back) is rear-aligned**:
   every hole's rear edge sits at `back_margin` from the row's rear edge `D`.
-- **Even per-row pitch** = `row_max_hole + gap`; row width =
-  `(count-1)×pitch + half of each end hole`. `L = max(row widths) + 2×end_margin`; each
-  row centred in `L`. Side walls and row 2's rear face are straight; base is flat.
+- **Each row spans the full rack length** (`spread_rows`, default on). Row length is set
+  by the *widest* row's natural packing (`row_max_hole + gap` per row); every other row
+  then takes its pitch from the space available, so all rows finish flush with
+  `end_margin` at both ends. Without this a row of six 18.8 mm holes packed at 21.8 mm
+  pitch is only 128 mm wide inside a 178 mm rack, and being centred it leaves ~25 mm of
+  dead space at each end. Set `spread_rows = false` (or `--no-spread`) for the old
+  tight-packing behaviour. A single-socket row cannot be stretched (no gap to grow) and
+  is simply centred.
+  - `L` is unchanged by spreading — only the narrower row grows into space that was
+    already allocated, so no rack gets longer.
+  - `csv_to_scad.py` mirrors this in `check_fit()` (with `--no-spread`), or the label-fit
+    warnings would describe the old spacing.
 - **Slanted inter-row riser**: the line through row 1's two end-hole back edges (slope
   `wall_b`), shifted back so every row-1 hole clears it by `back_margin`. Row 2's front
   edge is this line, and row 2's front strip follows it. `D` is set so
@@ -201,6 +210,7 @@ then writes the two-colour 3MF **beside the CSV, named after it**
 python3 tools/build.py                      # default CSV -> craftsman_sae_impact.3mf
 python3 tools/build.py other_sockets.csv    # -> other_sockets.3mf (beside that CSV)
 python3 tools/build.py --rows 1             # force a single row
+python3 tools/build.py --no-spread          # pack rows at their own pitch instead
 python3 tools/build.py --stl                # also write other_sockets.stl (single colour)
 python3 tools/build.py --reuse              # fast dev loop (implies --keep)
 python3 tools/build.py --units mm -q        # mm data, quiet, just the result

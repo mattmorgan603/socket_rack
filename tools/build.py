@@ -91,7 +91,7 @@ def resolve_csv(arg):
     sys.exit(f"error: CSV not found: {arg}")
 
 
-def generate_data(csv, units, output, quiet=False, rows=None):
+def generate_data(csv, units, output, quiet=False, rows=None, no_spread=False):
     """Regenerate cylinders.scad, but only rewrite it if the content changed.
 
     Returns True if the file changed (so callers know a re-render is needed).
@@ -103,6 +103,8 @@ def generate_data(csv, units, output, quiet=False, rows=None):
         # only affects the generator's label-fit warnings, but they must be
         # computed for the layout actually being built
         cmd += ["--rows", str(rows)]
+    if no_spread:
+        cmd.append("--no-spread")
     cmd.append(csv)
     run(cmd, quiet=quiet)
     new = tmp.read_bytes()
@@ -193,6 +195,9 @@ def main(argv=None):
     p.add_argument("--rows", type=int, choices=[1, 2], default=None,
                    help="force 1 or 2 rows (default: the model's own choice, "
                         "which is 2 whenever the data allows it)")
+    p.add_argument("--no-spread", action="store_true",
+                   help="pack each row at its own pitch instead of spreading it "
+                        "across the full rack length (rack.scad spread_rows=false)")
     p.add_argument("--base-color", default=None, metavar="HEX",
                    help="base colour (default: #9AA0A6)")
     p.add_argument("--label-color", default=None, metavar="HEX",
@@ -219,6 +224,8 @@ def main(argv=None):
     defines = list(args.define)
     if args.rows is not None:
         defines.append(f"rows={args.rows}")
+    if args.no_spread:
+        defines.append("spread_rows=false")
     cylinders = PROJECT_DIR / "cylinders.scad"
     rack = PROJECT_DIR / "rack.scad"
     if not rack.is_file():
@@ -230,7 +237,8 @@ def main(argv=None):
             print("  (--reuse implies --keep so the base STL can be reused)")
 
     # 1. data: CSV -> cylinders.scad (unchanged content keeps its mtime)
-    generate_data(csv, args.units, cylinders, quiet=args.quiet, rows=args.rows)
+    generate_data(csv, args.units, cylinders, quiet=args.quiet, rows=args.rows,
+                    no_spread=args.no_spread)
     data_snapshot = cylinders.read_bytes() if cylinders.is_file() else None
 
     # 2. how many printable tiles does this rack need?

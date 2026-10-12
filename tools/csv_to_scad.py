@@ -78,6 +78,9 @@ def parse_args(argv):
     p.add_argument("--chamfer", type=float, default=None,
                    help="chamfer size, in --units (default: 0.8mm); only used "
                         "to derive --front-margin")
+    p.add_argument("--no-spread", action="store_true",
+                   help="assume rack.scad spread_rows=false, i.e. pack each row "
+                        "at its own pitch instead of spreading it")
     p.add_argument("--no-warn", action="store_true", help="skip label fit warnings")
     return p.parse_args(argv)
 
@@ -233,7 +236,8 @@ def explicit_layout(cyls):
     return bool(cyls) and all(c[2] is not None for c in cyls)
 
 
-def check_fit(cyls, args, gap, clearance, label_size, front_margin, chamfer):
+def check_fit(cyls, args, gap, clearance, label_size, front_margin, chamfer,
+              no_spread=False):
     """Approximate label overlap warnings. Advisory only - OpenSCAD has no
     text metrics, so this is the only place fit can be checked."""
     warnings = []
@@ -271,11 +275,17 @@ def check_fit(cyls, args, gap, clearance, label_size, front_margin, chamfer):
             start += c
 
     overall = max(row_width(ds, gap) for _, ds in row_slices) + 2 * gap
+    # With spread_rows on (rack.scad default) each row spans the full usable
+    # width, so its pitch comes from the space available rather than from its own
+    # widest hole. Mirror that here or the warnings describe the wrong spacing.
+    usable = overall - 2 * gap
 
     for row_i, (idxs, ds) in enumerate(row_slices):
         if not ds:
             continue
         pitch = max(ds) + gap
+        if not no_spread and len(ds) >= 2:
+            pitch = (usable - (ds[0] + ds[-1]) / 2) / (len(ds) - 1)
         # Serpentine placement, mirroring rack.scad: even rows (front row = 0)
         # fill right-to-left, odd rows left-to-right. idxs = global indices in
         # left-to-right position order.
@@ -341,7 +351,8 @@ def main(argv=None):
     counts, warnings = ([], [])
     if not args.no_warn:
         counts, warnings = check_fit(cyls, args, gap, clearance, label_size,
-                                     front_margin, chamfer)
+                                     front_margin, chamfer,
+                                     no_spread=args.no_spread)
 
     out.write_text(emit(cyls, u, args.csv_file.name), encoding="utf-8")
 
